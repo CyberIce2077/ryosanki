@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { styleText } from 'node:util'
 import { HOME, moveOld } from './home.ts'
-import { claudeTurn, EFFORTS, fromConn, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
+import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
 import { assemble, calibrate, cap, historyTokens, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
 import { download, embed, hasModel, MODEL } from './embed.ts'
 import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
@@ -21,7 +21,7 @@ import { check as macCheck } from './mac.ts'
 import { approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
 import { GATE, hitLine, openStore } from './store.ts'
-import { ADD, alert, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
+import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
 // A project is the folder Ryosanki starts in, like Claude Code. Everything (sessions, project memory, task
 // state) lives in one database, ~/.ryosanki/ryosanki.db, so search works across sessions and projects and nothing
@@ -457,11 +457,45 @@ const SETTINGS = [
 ]
 const setting = (key: string) => store.getSetting(key) !== 'off'
 const settingsLine = () => telemetry(SETTINGS.map(x => [x.label, setting(x.key) ? 'ON' : 'OFF'] as [string, string]))
+// AUTH (2026-12-20, L-B): the login in use, first; Enter opens the 認証 boxes (changeLogin).
+const authRow = () => {
+  const l = login()
+  const how = envKey() ? 'ANTHROPIC_API_KEY is set: it wins' : l.method === 'key' && l.key ? maskKey(l.key) : 'the Claude Code login on this computer'
+  return { label: 'AUTH', value: authName(), detail: `${how} · Enter to change` }
+}
 async function settings() {
   const before = settingsLine()
-  const on = await ui.pickToggles(`${orange('設定')} ${styleText('bold', 'SETTINGS')}`, SETTINGS, SETTINGS.map(x => setting(x.key)))
-  on?.forEach((v, i) => store.setSetting(SETTINGS[i].key, v ? 'on' : 'off'))
-  ui.write(`${orangeDim('決定')} ${settingsLine()}  ${dim(on && settingsLine() !== before ? 'saved for new sessions too' : 'kept')}\n\n`)
+  const r = await ui.pickToggles(`${orange('設定')} ${styleText('bold', 'SETTINGS')}`, [authRow(), ...SETTINGS], [false, ...SETTINGS.map(x => setting(x.key))])
+  r?.on.slice(1).forEach((v, i) => store.setSetting(SETTINGS[i].key, v ? 'on' : 'off'))
+  const changed = !!r && settingsLine() !== before
+  if (r?.open === undefined || changed) ui.write(`${orangeDim('決定')} ${settingsLine()}  ${dim(changed ? 'saved for new sessions too' : 'kept')}\n\n`)
+  if (r?.open === 0) await changeLogin()
+}
+// L-B: the method (the /permissions list), then on API KEY the key box; the key is checked with Claude before it's saved.
+// The line it leaves uses the R-A badges: green saved, red refused (nothing saved).
+const bold = (s: string) => styleText('bold', s)
+async function changeLogin() {
+  const l = login()
+  const authLine = (ok: boolean, auth: string, note: string) =>
+    ui.write(`${orangeDim('決定')} ${ok ? onGreen(' 承認 ') : onError(' 否決 ')} ${telemetry([['AUTH', auth]])}  ${dim(note + (ok && envKey() ? ' · ANTHROPIC_API_KEY is set and wins while it is' : ''))}\n\n`)
+  const kept = () => ui.write(`${orangeDim('決定')} ${telemetry([['AUTH', authName()]])}  ${dim('kept')}\n\n`)
+  const i = await ui.pickMode(`${orange('認証')} ${bold('LOGIN')} ${dim('·')} ${bold('RYOSANKI')}`, [
+    { label: '鍵 API KEY', detail: 'a Claude Console key · billed per token · ANTHROPIC_API_KEY works too' },
+    { label: '契約 CLAUDE SUBSCRIPTION', detail: 'the Claude Code login on this computer · your plan’s limits · personal use' },
+    ...(l.key ? [{ label: '削除 REMOVE KEY', detail: `forget ${maskKey(l.key)}` }] : []),
+  ], l.method === 'key' ? 0 : 1)
+  if (i === undefined) return kept()
+  if (i === 1) return saveLogin({ method: 'subscription', key: l.key }), authLine(true, 'CLAUDE SUBSCRIPTION', 'the Claude Code login on this computer')
+  if (i === 2) return saveLogin({ method: 'subscription' }), authLine(true, 'CLAUDE SUBSCRIPTION', `${maskKey(l.key!)} forgotten`)
+  const typed = await ui.askSecret(`${orange('認証')} ${bold('API KEY')} ${dim('·')} ${bold('RYOSANKI')}`, `Paste a key from ${orange('platform.claude.com/settings/keys')}. It’s saved in ~/.ryosanki, readable only by you.`, l.key && maskKey(l.key))
+  const key = typed === undefined ? undefined : typed || l.key
+  if (!key) return kept()
+  ui.status(blue('checking the key…'))
+  const error = await checkKey(key)
+  showStatus()
+  if (error) return authLine(false, 'API KEY', `${error} · nothing saved`)
+  saveLogin({ method: 'key', key })
+  authLine(true, 'API KEY', `${maskKey(key)} · checked · saved in ${CREDENTIALS.replace(homedir(), '~')}`)
 }
 // Every command is listed in DECISIONS.md ("Commands"); add it there when adding it here.
 const commands: Command[] = [
@@ -470,7 +504,7 @@ const commands: Command[] = [
   { name: '/skills', desc: 'See and turn on or off the skills the agents use', run: listSkills },
   { name: '/mcp', desc: 'See, add, sign in to and turn on or off the MCP servers', run: listMcp },
   { name: '/permissions', desc: 'Ask before actions, or approve everything (bypass)', run: permissions },
-  { name: '/settings', desc: 'Auto continue and the loop check', run: settings },
+  { name: '/settings', desc: 'Login (API key or subscription), auto continue and the loop check', run: settings },
   { name: '/computer', desc: 'Let the main model read and drive Mac apps, and which apps', run: computerScreen },
 ]
 
@@ -658,7 +692,8 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     { model: MODELS[model].id, effort, explorer: MODELS[modelOf('explore')].id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: MODELS[modelOf('ops')].id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: approvals(), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
-  if (r.error) out(`${own()}${alert(' 警告 ')} ${red(r.error)}\n`)
+  // F-B: what's wrong in red, how to fix it (after the first ' · ') dim.
+  if (r.error) out(`${own()}${alert(' 警告 ')} ${red(r.error.split(' · ')[0])}${r.error.includes(' · ') ? dim(r.error.slice(r.error.indexOf(' · '))) : ''}\n`)
   // Every turn is saved, a cut-off or failed one too (Esc, an error, not signed in: its message, what it did, the calls
   // it left running, the tokens so far, and the reason in the reply), so no data goes missing (2026-12-14, asked).
   if (!r.reply && !r.tools.length && !r.error && !r.handover) return void ui.write('\n') // nothing happened at all
