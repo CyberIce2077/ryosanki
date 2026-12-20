@@ -25,6 +25,10 @@ import { cap, page, RAW, repeats, type Answer, type Called, type Decision, type 
 // never auto-compact: Ryosanki rebuilds each turn from its own memory, so a turn that fills the window stops, is saved
 // and the next turn starts fresh, the same with any provider (DECISIONS.md, 2026-12-15).
 const SDK_SETTINGS = { disableClaudeAiConnectors: true, autoMemoryEnabled: false, promptCacheTtl: '5m', autoCompactEnabled: false } as const
+// A set title: without one the CLI names every query's session with a model call of its own, never shown anywhere. Seen
+// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, rerank, summary), on the query's own
+// model (Opus for the main query), uncached and growing with the prompt (1.35k → 8.4k a message in the benchmark).
+const TITLE = 'ryosanki'
 // Login (2026-12-20, the user picked L-B F-B from docs/login-drafts.ts): an API key saved in ~/.ryosanki/credentials.json
 // (readable only by the user), or the subscription (the Claude Code login on this computer; personal use, the Agent SDK
 // terms: DECISIONS.md). ANTHROPIC_API_KEY set outside Ryosanki wins over both. The key goes only to the SDK's process
@@ -118,8 +122,7 @@ const READ_LINES = 500 // a read shows this many lines from offset; the model pa
 // part); added: what the turn's steps added on top (replies, tool calls, tool results).
 export type Usage = TurnUsage & { added: number }
 // The SDK's per-model counts of one query, as Ryosanki's record (input: everything read, cached and written included).
-// The main query also has a small call of the CLI's own on another model (Haiku, ~1.2k in, every turn; found
-// 2026-12-14): recorded as role 'sdk'.
+// A model other than the query's own is recorded as role 'sdk' (it was the CLI's session-title call, now off: TITLE).
 const tokensOf = (role: string, mu: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>): ModelTokens[] =>
   Object.entries(mu).map(([model, u]) => ({ role, model, input: u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, output: u.outputTokens, cached: u.cacheReadInputTokens, written: u.cacheCreationInputTokens }))
 // What the main model is doing right now, for the live step block: thinking (thought: its thinking summary so far),
@@ -270,12 +273,12 @@ async function oneShot(prompt: string, system: string, model: string, role: stri
     prompt,
     options: {
       model, systemPrompt: system, tools: [], settingSources: [], strictMcpConfig: true, maxTurns: 1,
-      settings: SDK_SETTINGS, persistSession: false, env: sdkEnv(),
+      settings: SDK_SETTINGS, persistSession: false, title: TITLE, env: sdkEnv(),
     },
   }))
     if (m.type === 'result') {
       if (m.subtype !== 'success') throw new Error(m.subtype)
-      return { text: m.result.trim(), models: tokensOf(role, m.modelUsage) }
+      return { text: m.result.trim(), models: tokensOf(role, m.modelUsage), cost: m.total_cost_usd }
     }
   throw new Error('no result')
 }
@@ -286,7 +289,7 @@ async function oneShot(prompt: string, system: string, model: string, role: stri
 export const SUMMARY_PROMPT = 'Summarize the turn above in one line (at most 30 words): what the user asked for (all of it) and what was done, naming the files it touched. Output only the line.'
 export async function summarize(text: string, model: string = EXPLORER) {
   const r = await oneShot(`${text}\n\n${SUMMARY_PROMPT}`, 'You write one-line summaries of coding-agent turns.', model, 'summary')
-  return { line: r.text.split('\n')[0].replace(/^["'`]|["'`]$/g, ''), models: r.models }
+  return { line: r.text.split('\n')[0].replace(/^["'`]|["'`]$/g, ''), models: r.models, cost: r.cost }
 }
 
 // Which of the candidate turns help answer the question, best first, at most 3 (indexes into candidates). Replaced
@@ -300,7 +303,7 @@ export async function pickRelevant(question: string, candidates: string[], model
     model,
     'rerank',
   )
-  return { picks: parsePicks(r.text, candidates.length), models: r.models }
+  return { picks: parsePicks(r.text, candidates.length), models: r.models, cost: r.cost }
 }
 // The first [...] in the reply as candidate numbers (1-based) → indexes: valid, unique, at most 3.
 export function parsePicks(reply: string, n: number) {
@@ -333,7 +336,7 @@ async function worker({ role, prompt, system, model, effort, cwd, abort, options
     prompt,
     options: {
       model, effort, systemPrompt: system, cwd, tools: [], strictMcpConfig: true, settingSources: [],
-      settings: SDK_SETTINGS, persistSession: false, abortController: abort, maxTurns: 20, env: sdkEnv(),
+      settings: SDK_SETTINGS, persistSession: false, title: TITLE, abortController: abort, maxTurns: 20, env: sdkEnv(),
       ...options,
     },
   })) {
@@ -480,7 +483,7 @@ function startHelper(key: string, servers: OpsServer[], model: string, effort: E
     prompt: input(),
     options: {
       model, effort, systemPrompt: role.system, cwd, strictMcpConfig: true, settingSources: [],
-      settings: SDK_SETTINGS, persistSession: false, abortController: abort, maxTurns: 20,
+      settings: SDK_SETTINGS, persistSession: false, title: TITLE, abortController: abort, maxTurns: 20,
       tools: ['ToolSearch'],
       env: sdkEnv({ ENABLE_TOOL_SEARCH: 'true' }),
       mcpServers: { ryosanki, ...Object.fromEntries(servers.map(s => [s.name, proxy(s.conn, abort.signal)])) },
@@ -914,6 +917,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         settings: SDK_SETTINGS,
         env: sdkEnv(),
         persistSession: false, // Ryosanki keeps the history; nothing goes to ~/.claude/projects
+        title: TITLE,
         includePartialMessages: true,
         abortController: abort,
         maxTurns: MAX_STEPS,

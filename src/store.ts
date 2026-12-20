@@ -226,12 +226,12 @@ export function openStore(file: string) {
     })
   }
   const setSummary = (turnId: number, summary: string) => void db.prepare('UPDATE turns SET summary = ? WHERE id = ?').run(summary, turnId)
-  // Tokens spent on a turn after it was saved (its summary), added to its usage record (for /stats).
-  const addModels = (turnId: number, models: ModelTokens[]) => {
+  // Tokens and cost spent on a turn after it was saved (its summary), added to its usage record (for /stats).
+  const addModels = (turnId: number, models: ModelTokens[], cost = 0) => {
     const row = db.prepare('SELECT usage FROM turns WHERE id = ?').get(turnId) as { usage: string | null } | undefined
     if (!row?.usage) return
     const u = JSON.parse(row.usage) as Usage
-    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, models: [...(u.models ?? []), ...models] }), turnId)
+    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, cost: (u.cost ?? 0) + cost, models: [...(u.models ?? []), ...models] }), turnId)
   }
 
   const rename = (id: string, name: string) => void db.prepare('UPDATE sessions SET name = ? WHERE id = ?').run(name, id)

@@ -595,8 +595,8 @@ async function summarizeTurns() {
   summarizing = true
   try {
     for (const t of store.unsummarized(id, KEEP_TURNS + SUMMARY_TURNS)) {
-      const { line, models } = await summarize(t.text, MODELS[modelOf('summary')].id)
-      store.addModels(t.id, models)
+      const { line, models, cost } = await summarize(t.text, MODELS[modelOf('summary')].id)
+      store.addModels(t.id, models, cost)
       if (!line) continue
       store.setSummary(t.id, line)
       const turn = turns.find(x => x.id === t.id)
@@ -640,6 +640,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   // are sent anyway), at most 3, added under "# Relevant history".
   const searched = Date.now()
   let reranked: ModelTokens[] = [] // the history search's Haiku call, counted with the turn
+  let rerankCost = 0
   ui.activity({ phase: 'running', tool: 'history', since: searched, step: 0, out: 0 }, 0)
   const vector = vectors ? (await embed([line], true).catch(() => []))[0] : undefined
   let related = store.related(line, project, vector, turns.slice(-KEEP_TURNS).map(t => t.id!), 10, GATE.loose)
@@ -652,7 +653,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     // No state yet (the main model often sets it in the turn that asks): the previous message instead, 2026-12-13.
     const goal = state.split('\n').find(l => l.trim())?.trim() ?? turns.at(-1)?.user.slice(0, 300)
     const picked = await pickRelevant(goal ? `${goal}\n${line}` : line, related.map(relatedText), MODELS[modelOf('rerank')].id).catch(() => undefined)
-    if (picked) reranked = picked.models
+    if (picked) (reranked = picked.models), (rerankCost = picked.cost)
     related = picked ? picked.picks.map(i => related[i]) : related.filter(r => r.score >= GATE.cut)
   }
   related = related.slice(0, 3)
@@ -703,7 +704,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     else fixed = Math.max(0, r.usage.start - tokens(sent))
   }
   // What the turn added: the message, then every step's replies, tool calls and results (real, from the backend).
-  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
+  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: (r.usage.cost ?? 0) + rerankCost, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
   // A cut-off turn says so in the saved reply (2026-12-14: an interrupted turn was saved as "I'll open Teams…" and read
   // as done by the next turns and by history search).
   const go = !!r.handover && setting('auto.continue') && handovers < MAX_HANDOVERS

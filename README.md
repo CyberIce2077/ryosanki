@@ -18,13 +18,34 @@
 
 ## Why Ryosanki
 
-Coding agents resend the whole conversation on every call, so a long session gets slower and pricier with every message, until it's compacted and the details are gone. Ryosanki keeps the memory itself and sends the model only what the next step needs:
+Other coding agents resend the whole conversation on every call. The session fills the model's context window, then it's compacted into a summary and the details are gone. Ryosanki never sends the conversation, so a session has no context limit: it can run for days.
 
-- **Every call is built fresh.** A short system prompt, the project memory, the task state (goal, plan, decisions, done and to do), one-line summaries of earlier turns, the last few turns and your message. The full history stays on disk and is never sent back whole, so a message on day 5 costs about what it cost on day 1.
-- **Small calls.** In one measured session a Ryosanki message started at ~5k tokens, where an average Claude Code call re-read 226k (one user's numbers, different tasks: a direction, not a benchmark).
-- **It never compacts.** Near a turn's limits the model saves its progress and Ryosanki carries on in a fresh turn by itself.
+- **No context limit on a session, and no compaction, ever.** Every call is built fresh: a short system prompt, the project memory, the task state (goal, plan, decisions, done and to do), one-line summaries of earlier turns, the last few turns and your message. In one real session the history grew to 243k tokens while every message started at 7–16k.
+- **Nothing is forgotten.** The full history stays on disk word for word. Past turns that matter to your message are found and sent with it, and the model can search every past session (keywords and meaning, with a small local embedding model) for what was decided weeks ago.
+- **Small calls.** By the tenth message of a session, Ryosanki's calls were about 7× smaller than Claude Code's (see below).
+- **Long tasks hand over instead of compacting.** When one turn's work nears the window, the model saves its progress and Ryosanki carries on in a fresh turn by itself.
 - **Helper models do the side work.** Exploring the code, email and issues through your MCP servers, summaries: each in its own small context, handing back a short answer, so a 30k-token inbox never reaches the main model.
-- **Search over every past session.** Keywords and meaning (a small local embedding model), so the model can recall what was decided weeks ago.
+
+## Measured against Claude Code
+
+The same ten messages, one after another, in a small Node project: features, a bug fix, a refactor, a question and follow-ups that refer back to earlier work. Each tool ran the session twice (Opus 5.5, medium effort; Claude Code as `claude -p --resume`); the numbers are the means.
+
+| | Ryosanki | Claude Code | |
+|---|---:|---:|---:|
+| Hidden acceptance tests passed | 18/18 | 18/18 | same |
+| Tokens, every model | 1.24M | 2.31M | **−46%** |
+| First call of message 10 (input tokens) | 12.3k | 91.6k | **÷7.4** |
+| Cost at API prices | $1.79 | $2.17 | −17% |
+| Wall time | 503 s | 482 s | +4% |
+
+Input of each message's first call, in tokens:
+
+| | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Ryosanki | 5.0k | 6.5k | 7.4k | 7.9k | 9.4k | 10.9k | 11.6k | 11.1k | 11.2k | 12.3k |
+| Claude Code | 18.8k | 31.6k | 38.3k | 42.0k | 52.3k | 65.0k | 80.9k | 82.5k | 88.1k | 91.6k |
+
+Claude Code resends the whole conversation, so its calls grow by about 8k tokens a message; Ryosanki's level off around 11–12k. Over ten messages the cost gap is smaller than the token gap: cache reads are cheap, output makes up most of both bills, and Ryosanki writes a fresh cache for each message (part of the 17% comes from Claude Code's 1-hour cache writes; at the same cache TTL it's 6%). Ryosanki also makes about twice as many model calls, smaller ones. One project and four runs (2026-12-20, Ryosanki 0.0.17): a direction, not a statistic.
 
 ## Install
 
