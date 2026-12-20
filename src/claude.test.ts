@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyEdits, askUser, failedAnswer, grep, inside, parsePicks, readImage, readView, replace, usedSince } from './claude.ts'
@@ -105,4 +105,17 @@ test('a helper out of steps hands back its last notes and points to its full out
   assert.match(a, /^helper failed: it used all its steps/) // still read as failed (tasks.ts, main.ts)
   assert.match(a, /Its last notes: Checked 12 models.*full output/)
   assert.equal(failedAnswer('error_during_execution', 'x'), 'helper failed: error_during_execution')
+})
+
+test('login: a saved key is used, kept when switching to the subscription, readable only by the user; ANTHROPIC_API_KEY wins', () => {
+  const HOME = mkdtempSync(join(tmpdir(), 'ryosanki-login-')) // never the user's own credentials
+  const run = (code: string, env: Record<string, string> = {}) =>
+    execFileSync('node', ['--input-type=module', '-e', `import * as c from '${join(import.meta.dirname, 'claude.ts')}'\n${code}`], { env: { ...process.env, ANTHROPIC_API_KEY: '', HOME, ...env }, encoding: 'utf8' }).trim()
+  assert.equal(run('console.log(c.authName())'), 'CLAUDE SUBSCRIPTION')
+  assert.equal(run("c.saveLogin({ method: 'key', key: 'sk-ant-api03-abcdefgh3f9a' }); console.log(c.authName(), c.maskKey(c.login().key))"), 'API KEY sk-ant-…3f9a')
+  assert.equal(statSync(join(HOME, '.ryosanki', 'credentials.json')).mode & 0o777, 0o600)
+  assert.equal(run('console.log(c.authName())', { ANTHROPIC_API_KEY: 'sk-ant-env' }), 'API KEY (ENV)')
+  assert.equal(run("c.saveLogin({ method: 'subscription', key: c.login().key }); console.log(c.authName(), c.login().key)"), 'CLAUDE SUBSCRIPTION sk-ant-api03-abcdefgh3f9a')
+  run("c.saveLogin({ method: 'subscription' })")
+  assert.equal(existsSync(join(HOME, '.ryosanki', 'credentials.json')), false)
 })

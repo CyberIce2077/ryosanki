@@ -40,6 +40,10 @@ export const ACCESS = [
   { label: '禁止 NEVER       ', detail: 'refused without asking; the main model is told to leave it alone' },
   { label: '削除 REMOVE      ', detail: 'off the list: the next use asks again' },
 ]
+// A row of /permissions or /settings; value: a row that's no switch (AUTH: the login in use), Enter opens its boxes.
+export type Row = { label: string; detail: string; value?: string }
+export type Toggled = { on: boolean[]; open?: number }
+type Secret = { text: string; lead: string; keep?: string }
 export type Command = { name: string; desc: string; run: (args: string) => void | Promise<void> } // args: the text after the name
 type Key = { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean }
 // A key that types text. Not DEL (\x7f, what Backspace sends): it passes `>= ' '`, and Backspace at the start of the
@@ -598,9 +602,10 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const pickSkills = async (_: SkillRow[], __: string): Promise<boolean[] | undefined> => undefined // nobody to pick: the list is printed
     const pickMcp = async (_: McpRow[], __: McpAct, ___?: () => void): Promise<boolean | undefined> => undefined // nobody to pick: the list is printed
     const pickMode = async (_: string, __: { label: string; detail: string }[], ___: number): Promise<number | undefined> => undefined // piped: /permissions <mode>
-    const pickToggles = async (_: string, __: { label: string; detail: string }[], ___: boolean[]): Promise<boolean[] | undefined> => undefined // piped: the settings are printed
+    const pickToggles = async (_: string, __: Row[], ___: boolean[]): Promise<Toggled | undefined> => undefined // piped: the settings are printed
+    const askSecret = async (_: string, __: string, ___?: string): Promise<string | undefined> => undefined // piped: nobody to paste
     const setDanger = (_: string) => {}
-    return { write: (text: string) => void out.write(unmarked(text)), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, danger: setDanger, choose, activity: (_: Activity, __: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
+    return { write: (text: string) => void out.write(unmarked(text)), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, askSecret, danger: setDanger, choose, activity: (_: Activity, __: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
   }
 
   let header: string[] = [] // lines above the conversation, redrawn when they change (the session id appears)
@@ -645,7 +650,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   let asking: { name: string; detail: string; always?: string; from: string; at: number; why: string; done: (d: Decision) => void } | undefined
   let danger = '' // bypass on: how far (THIS SESSION / THIS PROJECT / EVERYWHERE), signed on the status line
   // /permissions (2026-12-14, picked: the mode only): a radio list; current: the mode in force.
-  let moding: { title: string; rows: { label: string; detail: string }[]; at: number; current: number; done: (i?: number) => void; on?: boolean[] } | undefined // on: a list of switches (/settings)
+  let moding: { title: string; rows: Row[]; at: number; current: number; done: (i?: number) => void; on?: boolean[]; secret?: Secret } | undefined // on: a list of switches (/settings); secret: the key box
   const choices = (a: NonNullable<typeof asking>): ('approve' | 'always' | 'deny')[] => ['approve', ...(a.always ? (['always'] as const) : []), 'deny']
   // Questions from the main model (質問, design A picked 2026-12-13; notes, several questions, multi-select and the framed preview
   // added the same day, like Claude Code's): per question the highlighted row, your own words, the checked options and
@@ -842,12 +847,20 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     }
     if (moding) {
       const md = moding
-      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : '(↑↓ · ENTER · ESC)')} `
+      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.secret ? '(PASTE · ENTER · ESC)' : md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : '(↑↓ · ENTER · ESC)')} `
       live.push(title + orangeDim('═'.repeat(Math.max(0, w - cells(title)))))
-      const lw = Math.max(...md.rows.map(r => cells(r.label)))
+      if (md.secret) {
+        // The key box (L-B): what's pasted shows as dots between its first and last characters, never in full.
+        const t = md.secret.text
+        const shown = t.length > 17 ? `${t.slice(0, 13)}${'•'.repeat(Math.min(24, t.length - 17))}${t.slice(-4)}` : '•'.repeat(t.length)
+        live.push(...wordWrap(md.secret.lead, w), clip(`${orange('KEY:')} ${shown}${orange('▏')}${!t && md.secret.keep ? styleText('dim', ` Enter keeps ${md.secret.keep}`) : ''}`, w))
+      }
+      const lw = Math.max(0, ...md.rows.map(r => cells(r.label)))
+      const vw = Math.max(3, ...md.rows.map(r => cells(r.value ?? '')))
       md.rows.forEach((r, i) => {
-        const mark = md.on ? (md.on[i] ? green('✓') : styleText('dim', '○')) : i === md.current ? '◉' : '○'
-        const text = `${r.label}${' '.repeat(lw - cells(r.label))}  ${md.on ? (md.on[i] ? 'ON ' : 'OFF') + '  ' : ''}`
+        const mark = r.value !== undefined ? ' ' : md.on ? (md.on[i] ? green('✓') : styleText('dim', '○')) : i === md.current ? '◉' : '○'
+        const state = r.value ?? (md.on?.[i] ? 'ON' : 'OFF')
+        const text = `${r.label}${' '.repeat(lw - cells(r.label))}  ${md.on ? state + ' '.repeat(vw - cells(state)) + '  ' : ''}`
         live.push(clip(`${i === md.at ? orange(`❯ ${md.on ? '' : mark}`) : `  ${md.on ? '' : mark}`}${md.on ? mark : ''} ${i === md.at ? orange(text) : text}${styleText('dim', r.detail)}`, w)) // /permissions as before
       })
       live.push(orangeDim('═'.repeat(w)))
@@ -1253,6 +1266,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
 
   // Pasted text goes in as typed (newlines included), a long or multi-line paste as a placeholder.
   function paste(text: string) {
+    if (moding?.secret) return (moding.secret.text += text.trim()), render()
     text = text.replace(/\r\n?/g, '\n')
     const label = pill(pasteCount + 1, text)
     if (label) pastes.set(++pasteCount, text)
@@ -1348,8 +1362,15 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     }
     if (moding) {
       const md = moding
+      if (md.secret) {
+        if (key.name === 'return') return modeDone(0)
+        if (key.name === 'escape') return modeDone(undefined)
+        if (key.name === 'backspace') md.secret.text = md.secret.text.slice(0, -1)
+        else if (printable(str, key)) md.secret.text += str.trim()
+        return render()
+      }
       if (key.name === 'up' || key.name === 'down') md.at = (md.at + (key.name === 'up' ? md.rows.length - 1 : 1)) % md.rows.length
-      else if (md.on && (str === ' ' || key.name === 'left' || key.name === 'right')) md.on[md.at] = !md.on[md.at]
+      else if (md.on && md.rows[md.at].value === undefined && (str === ' ' || key.name === 'left' || key.name === 'right')) md.on[md.at] = !md.on[md.at]
       else if (key.name === 'return') return modeDone(md.at)
       else if (key.name === 'escape') return modeDone(undefined)
       return render()
@@ -1622,10 +1643,19 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
       render()
     })
   // A list of switches (/settings): resolves with every row's on/off when closed (Enter or Esc: a switch counts once flipped).
-  const pickToggles = (title: string, rows: { label: string; detail: string }[], on: boolean[]) =>
-    new Promise<boolean[] | undefined>(done => {
+  // A row with a value (AUTH) is no switch: Enter on it closes the list with open set to it, to open its own boxes.
+  const pickToggles = (title: string, rows: Row[], on: boolean[]) =>
+    new Promise<Toggled | undefined>(done => {
       const now = [...on]
-      moding = { title, rows, at: 0, current: -1, on: now, done: () => done(now) }
+      moding = { title, rows, at: 0, current: -1, on: now, done: i => done({ on: now, open: i !== undefined && rows[i].value !== undefined ? i : undefined }) }
+      scroll = 0
+      render()
+    })
+  // The key box (/settings → AUTH → API KEY): resolves with what was pasted or typed ('' = Enter on nothing), undefined on Esc.
+  const askSecret = (title: string, lead: string, keep?: string) =>
+    new Promise<string | undefined>(done => {
+      const secret = { text: '', lead, keep }
+      moding = { title, rows: [], at: 0, current: -1, secret, done: i => done(i === undefined ? undefined : secret.text) }
       scroll = 0
       render()
     })
@@ -1734,5 +1764,5 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   const setHeader = (text: string) => ((header = text.replace(/\n$/, '').split('\n')), render()) // like write(): a final \n ends the last line
   // Shown by the next redraw (the timer redraws 10 times a second while responding). n: the live step's number.
   const setActivity = (a: Activity, n: number) => activity.set(a, n)
-  return { write, recorder: (f: typeof record) => void (record = f), prefill, status: setStatus, corner: setCorner, header: setHeader, close, ask, pickModel, pickSkills, pickMcp, pickComputer, pickMode, pickToggles, danger: setDanger, choose, activity: setActivity, take, send }
+  return { write, recorder: (f: typeof record) => void (record = f), prefill, status: setStatus, corner: setCorner, header: setHeader, close, ask, pickModel, pickSkills, pickMcp, pickComputer, pickMode, pickToggles, askSecret, danger: setDanger, choose, activity: setActivity, take, send }
 }

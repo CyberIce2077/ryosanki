@@ -18,12 +18,55 @@ import { looksRead, type Conn } from './mcp.ts'
 import { BASH_MAX, BASH_TIMEOUT, readJob, run, startJob } from './jobs.ts'
 import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
 import { ACTIONS, callLine, computer, LOOKS } from './mac.ts'
+import { HOME } from './home.ts'
 import { cap, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
 
 // Every SDK call: no claude.ai connectors, no Claude Code auto memory, 5-minute cache (reasons at the main query), and
 // never auto-compact: Ryosanki rebuilds each turn from its own memory, so a turn that fills the window stops, is saved
 // and the next turn starts fresh, the same with any provider (DECISIONS.md, 2026-12-15).
 const SDK_SETTINGS = { disableClaudeAiConnectors: true, autoMemoryEnabled: false, promptCacheTtl: '5m', autoCompactEnabled: false } as const
+// Login (2026-12-20, the user picked L-B F-B from docs/login-drafts.ts): an API key saved in ~/.ryosanki/credentials.json
+// (readable only by the user), or the subscription (the Claude Code login on this computer; personal use, the Agent SDK
+// terms: DECISIONS.md). ANTHROPIC_API_KEY set outside Ryosanki wins over both. The key goes only to the SDK's process
+// (sdkEnv), never into process.env, so bash commands and MCP servers the model starts don't get it. Read on every call,
+// so a change in one open Ryosanki reaches the others at their next message.
+export const CREDENTIALS = join(HOME, 'credentials.json')
+const ENV_KEY = process.env.ANTHROPIC_API_KEY || undefined
+export type Login = { method: 'key' | 'subscription'; key?: string }
+export function login(): Login {
+  try {
+    const c = JSON.parse(readFileSync(CREDENTIALS, 'utf8'))
+    return { method: c.method === 'key' && c.key ? 'key' : 'subscription', key: c.key || undefined }
+  } catch {
+    return { method: 'subscription' }
+  }
+}
+export function saveLogin(l: Login) {
+  mkdirSync(HOME, { recursive: true })
+  if (!l.key && l.method === 'subscription') return rmSync(CREDENTIALS, { force: true })
+  writeFileSync(CREDENTIALS, JSON.stringify(l, null, 2) + '\n', { mode: 0o600 })
+}
+export const envKey = () => !!ENV_KEY
+const apiKey = () => ENV_KEY ?? (login().method === 'key' ? login().key : undefined)
+export const authName = () => (ENV_KEY ? 'API KEY (ENV)' : login().method === 'key' ? 'API KEY' : 'CLAUDE SUBSCRIPTION')
+export const maskKey = (k: string) => (k.length > 12 ? `${k.slice(0, 7)}…${k.slice(-4)}` : '…')
+function sdkEnv(extra: Record<string, string> = {}) {
+  const { ANTHROPIC_API_KEY: _, ...env } = process.env
+  const key = apiKey()
+  return { ...env, ...(key && { ANTHROPIC_API_KEY: key }), ...extra }
+}
+// A free call (the model list) to see whether Claude takes the key: undefined when it does, else why not.
+export async function checkKey(key: string): Promise<string | undefined> {
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/models?limit=1', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(15_000) })
+    return r.ok ? undefined : r.status === 401 || r.status === 403 ? 'Claude refused the key (invalid or revoked)' : `Claude answered ${r.status}`
+  } catch (e) {
+    return `couldn't reach Claude: ${(e as Error).message}`
+  }
+}
+// What the turn's error says when the SDK couldn't sign in (F-B): how to fix it in Ryosanki's own words, not the CLI's /login.
+const authError = () =>
+  apiKey() ? `API KEY REFUSED · invalid or revoked · /settings → AUTH${ENV_KEY ? ' (ANTHROPIC_API_KEY is set: it wins)' : ''}` : 'NOT SIGNED IN · /settings → AUTH to add an API key, or set ANTHROPIC_API_KEY'
 // Limits of one turn (2026-12-15, the user: hand over to the next turn instead of compacting). From step WRAP_STEPS of
 // MAX_STEPS, or once a step's input passes WRAP_AT of the window, the main model is asked (with the next tool result) to
 // save its progress with update_state and end with CONTINUE_MARK; at STOP_AT of the window Ryosanki stops the turn itself.
@@ -227,7 +270,7 @@ async function oneShot(prompt: string, system: string, model: string, role: stri
     prompt,
     options: {
       model, systemPrompt: system, tools: [], settingSources: [], strictMcpConfig: true, maxTurns: 1,
-      settings: SDK_SETTINGS, persistSession: false,
+      settings: SDK_SETTINGS, persistSession: false, env: sdkEnv(),
     },
   }))
     if (m.type === 'result') {
@@ -290,7 +333,7 @@ async function worker({ role, prompt, system, model, effort, cwd, abort, options
     prompt,
     options: {
       model, effort, systemPrompt: system, cwd, tools: [], strictMcpConfig: true, settingSources: [],
-      settings: SDK_SETTINGS, persistSession: false, abortController: abort, maxTurns: 20,
+      settings: SDK_SETTINGS, persistSession: false, abortController: abort, maxTurns: 20, env: sdkEnv(),
       ...options,
     },
   })) {
@@ -439,7 +482,7 @@ function startHelper(key: string, servers: OpsServer[], model: string, effort: E
       model, effort, systemPrompt: role.system, cwd, strictMcpConfig: true, settingSources: [],
       settings: SDK_SETTINGS, persistSession: false, abortController: abort, maxTurns: 20,
       tools: ['ToolSearch'],
-      env: { ...process.env, ENABLE_TOOL_SEARCH: 'true' },
+      env: sdkEnv({ ENABLE_TOOL_SEARCH: 'true' }),
       mcpServers: { ryosanki, ...Object.fromEntries(servers.map(s => [s.name, proxy(s.conn, abort.signal)])) },
       canUseTool: async (name, input) => {
         const bare = name.slice(name.lastIndexOf('__') + 2)
@@ -869,6 +912,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         // subscription default of 1 hour ($8): Ryosanki rebuilds its message every turn, so only the ~2.2k fixed part
         // could outlive a turn; cache writes were 52% of a 22-turn session's cost (DECISIONS.md, 2026-12-13).
         settings: SDK_SETTINGS,
+        env: sdkEnv(),
         persistSession: false, // Ryosanki keeps the history; nothing goes to ~/.claude/projects
         includePartialMessages: true,
         abortController: abort,
@@ -930,7 +974,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         thinking = 0
         show({})
       }
-      else if (m.type === 'assistant' && m.error) error = m.error === 'rate_limit' ? 'Claude usage limit reached.' : `Claude error: ${m.error}.`
+      else if (m.type === 'assistant' && m.error) error = m.error === 'authentication_failed' ? authError() : m.error === 'rate_limit' ? 'Claude usage limit reached.' : `Claude error: ${m.error}.`
       else if (m.type === 'rate_limit_event' && m.rate_limit_info.status === 'rejected') {
         const at = m.rate_limit_info.resetsAt
         error = `Claude usage limit reached${at ? `; resets ${new Date(at * 1000).toLocaleString()}` : ''}.`
@@ -945,7 +989,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
       }
     }
   } catch (e) {
-    error = abort.signal.aborted ? 'Interrupted.' : (e as Error).message
+    error = abort.signal.aborted ? 'Interrupted.' : (error ?? (e as Error).message) // the SDK throws after an error message (not signed in): keep that message's words
   }
   if (stopped) error = stopped.error // Ryosanki's own stop: a loop is an error, a handover isn't
   // Cut off: wait a moment for calls winding down, record the rest as interrupted, and count the tokens from what each
