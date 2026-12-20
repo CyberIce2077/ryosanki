@@ -2,3 +2,4 @@ node_modules/
 .rime/
 DECISIONS.md
 docs/DESIGN.md
+dist/

@@ -2,16 +2,19 @@
   "name": "ryosanki",
   "version": "0.0.17",
   "description": "A coding CLI that never runs out of context.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "bin": {
-    "ryosanki": "src/main.ts"
+    "ryosanki": "dist/main.js"
   },
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "start": "node src/main.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp src/mac.swift dist/",
+    "prepublishOnly": "npm run build",
     "test": "node --test src/*.test.ts",
     "check": "tsc"
   },
@@ -25,5 +28,9 @@
     "node-llama-cpp": "^3.22.4",
     "sqlite-vec": "^0.1.9",
     "zod": "^4.6.7"
-  }
+  },
+  "files": [
+    "dist",
+    "skills"
+  ]
 }
