@@ -121,7 +121,7 @@ export function pickSession(o: PickerOptions): Promise<SessionRow | undefined> {
 
     if (mode === 'preview') {
       const r = list[sel]
-      const body = `${titleCard(r, w)}\n\n${o.preview(r)}`.split('\n').flatMap(l => wrap(l, w))
+      const body = `${titleCard(r, w)}\n\n${o.preview(r)}`.split('\n').flatMap(l => wrap(l, w, true))
       const space = Math.max(1, h - 3)
       scroll = Math.min(scroll, Math.max(0, body.length - space))
       const end = body.length - scroll
