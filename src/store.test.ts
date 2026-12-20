@@ -260,3 +260,14 @@ test('the first start after the rename moves ~/.rime to ~/.ryosanki once: databa
   assert.equal(JSON.parse(readFileSync(join(home, 'mcp.json'), 'utf8')).args[1], `${home}/playwright`)
   assert.equal(moveOld(old, home), false) // once: nothing left to move
 })
+
+test('a summary written after the turn adds its tokens and cost to the turn\'s usage', () => {
+  const store = openStore(':memory:')
+  const t = { ...turn('one'), usage: { input: 10, cached: 0, output: 5, steps: 1, start: 10, cost: 0.5, models: [] } }
+  store.saveTurn('a', '/p', t)
+  const summary = { role: 'summary', model: 'claude-haiku-5-5', input: 300, output: 20, cached: 0, written: 0 }
+  store.addModels(t.id!, [summary], 0.001)
+  const u = store.load('/p', 'a')!.turns[0].usage!
+  assert.equal(u.cost, 0.501)
+  assert.deepEqual(u.models, [summary])
+})
