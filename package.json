@@ -2,6 +2,26 @@
   "name": "ryosanki",
   "version": "0.0.17",
   "description": "A coding CLI that never runs out of context.",
+  "keywords": [
+    "claude",
+    "coding-agent",
+    "ai",
+    "cli",
+    "terminal",
+    "agent",
+    "mcp",
+    "context",
+    "llm"
+  ],
+  "homepage": "https://github.com/CyberIce2077/ryosanki#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CyberIce2077/ryosanki.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CyberIce2077/ryosanki/issues"
+  },
+  "author": "CyberIce2077",
   "license": "MIT",
   "private": true,
   "type": "module",
