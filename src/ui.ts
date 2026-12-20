@@ -114,16 +114,20 @@ const width1 = (ch: string) => (WIDE.test(ch) ? 2 : 1)
 export const cells = (s: string) => [...stripVTControlCharacters(s)].reduce((n, ch) => n + width1(ch), 0)
 
 // Split a line into rows of w terminal cells; ANSI style codes don't count, wide characters count 2.
-// ponytail: splits mid-word; word wrap when it bothers
+// words (the conversation, 2026-12-20: "low / ercases" in a reply): break after the row's last space instead of
+// mid-word. The space stays at the end of the row, so rows joined back (copy, cont) give the line exactly; a word
+// wider than the row, or text without spaces (Japanese), still splits at the edge like a terminal.
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/y
 // A tab is two spaces and a carriage return nothing: as raw characters the terminal moves its cursor where the
 // row count doesn't expect it, and rows draw over each other.
-export function wrap(line: string, w: number): string[] {
+export function wrap(line: string, w: number, words = false): string[] {
   line = line.replace(/\r/g, '').replace(/\t/g, '  ')
   const rows: string[] = []
   let row = ''
   let style = '' // codes seen so far, re-applied on each new row (rows are reset at their end)
   let visible = 0
+  let text = false // the row has something besides spaces (a break in the indent would leave a blank row)
+  let brk: { at: number; visible: number; style: string } | undefined // just after the row's last space
   for (let i = 0; i < line.length; ) {
     ANSI.lastIndex = i
     const m = ANSI.exec(line)
@@ -136,13 +140,23 @@ export function wrap(line: string, w: number): string[] {
     const ch = String.fromCodePoint(line.codePointAt(i)!)
     const n = width1(ch)
     if (visible && visible + n > w) {
-      rows.push(row)
-      row = style
-      visible = 0
+      if (words && brk) {
+        rows.push(row.slice(0, brk.at))
+        row = brk.style + row.slice(brk.at)
+        visible -= brk.visible
+      } else {
+        rows.push(row)
+        row = style
+        visible = 0
+      }
+      text = visible > 0
+      brk = undefined
     }
     row += ch
     i += ch.length
     visible += n
+    if (ch === ' ' && words && text) brk = { at: row.length, visible, style }
+    else if (ch !== ' ') text = true
   }
   rows.push(row)
   return rows
@@ -707,7 +721,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const shown = lines.map((l, i) => (revealing.has(i) ? revealed(marks.get(i)!) : l))
     for (const [j, l] of [...header, ...shown, ...(pending ? [pendingMd ? md.peek(pending) : pending] : []), ...(work.length ? ['', ...work] : []), ...(waiting.length ? ['', ...waiting] : [])].entries())
       for (const seg of l.split('\n')) // a revealed paste has lines of its own
-        for (const [i, r] of wrap(seg, w).entries()) body.push(r), cont.push(i > 0), src.push(j - header.length < lines.length ? j - header.length : -1)
+        for (const [i, r] of wrap(seg, w, true).entries()) body.push(r), cont.push(i > 0), src.push(j - header.length < lines.length ? j - header.length : -1)
     // At least two blank rows under whatever is last (a reply's meter, a resumed transcript, the live step), so it
     // never touches the clipboard / sync line (asked for 2026-12-12).
     for (let i = missingBlanks(body); i > 0; i--) body.push(''), cont.push(false), src.push(-1)

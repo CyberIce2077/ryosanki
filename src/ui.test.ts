@@ -4,6 +4,21 @@ import assert from 'node:assert/strict'
 import { bar, boxRows, cells, clock, expand, headline, highlight, historyLabel, jobBadge, kn, marked, mcpMark, revealed, unmarked, redrawStats, runtime, stats, inputSpan, jumpLabel, lineAt, lineMove, markdown, missingBlanks, numeral, pill, printable, renderMarkdown, requestRows, selectedText, settler, stepRow, suggest, took, type Command, wordAt, wordEnd, wordStart, wordWrap, workBlock, wrap } from './ui.ts'
 import type { Activity } from './claude.ts'
 
+test('wrap with words breaks after a space, keeps the line whole when joined, and still splits what has no space', () => {
+  const words = (s: string, w: number) => wrap(s, w, true)
+  assert.deepEqual(words('aaa bbb ccc', 6), ['aaa ', 'bbb ', 'ccc'])
+  assert.deepEqual(words('aa bbb ccc', 6), ['aa ', 'bbb ', 'ccc']) // a space right at the edge: the word before it moves down
+  assert.equal(words('It now lowercases both', 10).join(''), 'It now lowercases both') // copy joins rows: nothing lost
+  assert.deepEqual(words('abcdefghij', 4), ['abcd', 'efgh', 'ij']) // a word wider than the row
+  assert.deepEqual(words('    abcdefgh', 6), ['    ab', 'cdefgh']) // no blank row from the indent
+  assert.deepEqual(words('第零段検索', 4), ['第零', '段検', '索']) // no spaces: wide characters split as before
+  const chip = `in \x1b[48;5;236m notes.js \x1b[49m now`
+  assert.deepEqual(words(chip, 12).map(r => stripVTControlCharacters(r)), ['in  ', 'notes.js  ', 'now'])
+  assert.ok(words(`\x1b[2maaa bbb\x1b[22m`, 5)[1].startsWith('\x1b[2m')) // the style goes on with the word
+  const reply = 'The cause was in search in notes.js: it compared text exactly, so capital letters had to match. It now lowercases both'
+  for (const r of words(reply, 40).slice(0, -1)) assert.ok(r.endsWith(' '), r)
+})
+
 test('wrap splits by visible width and ignores ANSI codes', () => {
   assert.deepEqual(wrap('abcdefg', 3), ['abc', 'def', 'g'])
   assert.deepEqual(wrap('', 3), [''])
