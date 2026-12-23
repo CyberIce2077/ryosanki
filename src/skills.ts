@@ -90,7 +90,6 @@ export function forAgent(skills: Skill[], agent: Agent) {
   const onDemand = mine.filter(s => !s.always)
   const listing = onDemand.length ? `Skills (load one with the skill tool when it fits the task):\n${onDemand.map(s => `- ${s.name}: ${s.description}`).join('\n')}` : ''
   const denied = mine.flatMap(s => s.denied)
-  const allowed = mine.flatMap(s => s.allowed)
   const isDenied = (tool: string, arg?: string) => (arg ? [arg, ...parts(arg)] : ['']).some(a => matches(denied, tool, a))
   // Told up front, so the agent plans around them (otherwise a helper asked the user to confirm a blocked delete).
   const blocked = denied.length ? `Ryosanki blocks these tools for you, whatever you try: ${denied.join(', ')}. Don't plan around them or look for another way; say it's not allowed.` : ''
@@ -98,7 +97,7 @@ export function forAgent(skills: Skill[], agent: Agent) {
     system: [...always.map(s => s.body), blocked, listing].filter(Boolean).join('\n\n'),
     onDemand: Object.fromEntries(onDemand.map(s => [s.name, s.body])) as Record<string, string>,
     denied: isDenied,
-    allowed: (tool: string, arg?: string) => !isDenied(tool, arg) && !(arg && CHAIN.test(arg)) && matches(allowed, tool, arg),
+    allowed: (tool: string, arg?: string) => !isDenied(tool, arg) && !(arg && CHAIN.test(arg)) && matches(mine.flatMap(s => s.allowed), tool, arg), // read on each call: an approval removed in /permissions counts at once
   }
 }
 
@@ -114,8 +113,8 @@ export function bashPattern(command: string) {
 }
 
 // The project's 常時 approvals as a skill (rows in ryosanki.db, not a file), so they show in /skills and can be turned off
-// there like any skill.
+// there like any skill. A function: read again on every tool call, so a change counts in a running turn too.
 export const APPROVED = 'approved'
-export const approvedSkill = (patterns: string[]): Skill => ({
-  name: APPROVED, description: 'What you allowed with 常時 always approve in this project', agents: ['main', 'ops'], always: true, denied: [], allowed: patterns, body: '', path: 'ryosanki.db',
+export const approvedSkill = (patterns: string[] | (() => string[])): Skill => ({
+  name: APPROVED, description: 'What you allowed with 常時 always approve in this project', agents: ['main', 'ops'], always: true, denied: [], get allowed() { return typeof patterns === 'function' ? patterns() : patterns }, body: '', path: 'ryosanki.db',
 })

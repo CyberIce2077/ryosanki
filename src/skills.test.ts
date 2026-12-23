@@ -80,5 +80,11 @@ test('approvedSkill: the project approvals allow for the main model and the ops 
   assert.ok(forAgent(skills, 'main').allowed('bash', 'git status -s'))
   assert.ok(!forAgent(skills, 'main').allowed('bash', 'git status; rm x'))
   assert.ok(forAgent(skills, 'ops').allowed('browser_click'))
+  // Removed while an agent runs: the next call asks again.
+  let now = ['bash(git status*)', 'browser_click']
+  const main = forAgent([approvedSkill(() => now)], 'main')
+  assert.ok(main.allowed('bash', 'git status'))
+  now = ['browser_click']
+  assert.ok(!main.allowed('bash', 'git status') && main.allowed('browser_click'))
   assert.equal(forAgent(skills, 'main').system, '') // no text in the prompt
 })
