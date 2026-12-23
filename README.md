@@ -47,6 +47,19 @@ Input of each message's first call, in tokens:
 
 Claude Code resends the whole conversation, so its calls grow by about 8k tokens a message; Ryosanki's level off around 11–12k. Over ten messages the cost gap is smaller than the token gap: cache reads are cheap, output makes up most of both bills, and Ryosanki writes a fresh cache for each message (part of the 17% comes from Claude Code's 1-hour cache writes; at the same cache TTL it's 6%). Ryosanki also makes about twice as many model calls, smaller ones. One project and four runs (2026-12-20, Ryosanki 0.0.17): a direction, not a statistic.
 
+**A longer session: 60 messages** (2026-12-23, `main` after 0.0.17; Opus 5.5, medium effort), in a project of about 2,100 lines, one run each. Claude Code ran as one session, without `/clear` or `/compact`.
+
+| | Ryosanki | Claude Code | |
+|---|---:|---:|---:|
+| Hidden acceptance tests passed | 46/47 | 47/47 | −1 |
+| Facts recalled from earlier messages | 18/18 | 18/18 | same |
+| Tokens, every model | 11.2M | 54.0M | **−79%** |
+| First call of message 53 (input tokens) | 15k | 364k | **÷24** |
+| Cost at API prices | $13.13 | $19.36 | **−32%** |
+| Time waiting | 54 min | 46 min | +19% |
+
+The cost gap comes from Claude Code's long context. It compacted by itself at about 367k tokens, during message 53; over the seven messages after that the cost was about even ($1.40 vs $1.45), with 60% fewer tokens for Ryosanki. If you clear Claude Code's context often, expect a small cost saving, not a third. Ryosanki was slower. One test wrongly failed both tools and is counted as passed for both. Input was piped, so the tool for writing skills was off; it would add about 2% to Ryosanki's tokens. One scripted run without breaks: again a direction, not a statistic.
+
 ## Install
 
 ```sh
@@ -176,7 +189,7 @@ rm -rf ~/.ryosanki        # optional: your sessions, memory, saved keys, MCP con
 
 ## Next
 
-- A real long task (days, 100+ messages) measured end to end
+- Real work over days (100+ messages) measured end to end; so far only a scripted 60-message session
 
 ## License
 
