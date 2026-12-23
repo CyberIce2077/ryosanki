@@ -19,6 +19,7 @@ import { BASH_MAX, BASH_TIMEOUT, readJob, run, startJob } from './jobs.ts'
 import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
 import { ACTIONS, callLine, computer, LOOKS } from './mac.ts'
 import { HOME } from './home.ts'
+import { addProvider } from './providers.ts'
 import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
 import { cap, costOf, known, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
 
@@ -185,7 +186,7 @@ export type Result = { reply: string; final?: string; tools: ToolCall[]; usage?:
 // skillsOff: skills turned off in /skills; approved: the project's 常時 approvals (patterns), as they are now.
 // saveSkills: offer save_skill (someone is there to approve, and it's on in /settings).
 // computer: the Mac tool, offered only while on in /computer; may: an app's access (never: refused, ask: the 提訴 request).
-export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
+export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; addProviders?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
 export type ComputerAccess = { may: (app: string, act: boolean) => 'yes' | 'ask' | 'never'; grant: (app: string, always: boolean) => void; used: (app: string) => void }
 
 // A path inside the project folder, or an error: write and edit stay in the folder Ryosanki started in.
@@ -929,6 +930,12 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           saveDraft(draft)
           return `saved ${draft.path}; it counts from the next message, and /skills turns it off`
         }))] : []),
+      ...(models.addProviders ? [tool('add_provider', "Add the user's own AI server (OpenAI-compatible) as a provider for /model: asks the user, tests it, saves it. Load the local-ai skill first.",
+        {
+          port: z.number().int(), ssh: z.string().optional().describe('ssh name; left out: this computer'), models: z.array(z.string()).optional().describe('default all'),
+          start: z.string().optional().describe('command that starts the server there, no password'), wake: z.string().optional().describe('MAC for Wake-on-LAN'),
+        },
+        wrap('add_provider', a => `${a.ssh ?? 'localhost'}:${a.port}`, a => addProvider(a, detail => events.ask('add_provider', detail, undefined, 'MAIN', true), abort.signal)))] : []),
       tool('update_state', "Replace this session's task state: goal, plan, done, todo. Keep it current.", { text: z.string() },
         wrap('update_state', () => '', a => (events.state(a.text), 'ok'))),
       ...(models.computer ? [tool('computer', "Read and drive a running Mac app through Accessibility, and see its window. action: apps (the running apps and their windows), list (an app's elements: id, role, title, description, value), wait (until an element is there and has stopped moving), screenshot (the app's window, as an image you see), press, right_click (says what menu opened), menu (right-click element, then pick item), type (text into the focused field), key (text: a key or combo like cmd+s, return, escape), menubar (item: a path like 'View > Scientific'), click_status (the app's menu bar icon; then list to see its popup). element: a title or description (steadier) or an id from the latest list (ids change when the window does). Actions wait for their element up to timeout seconds (default 5), so no sleeps are needed. The first use of an app asks the user; an app they refused stays refused: don't work around it.",
@@ -1013,7 +1020,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         cwd,
         tools: [], // no built-in tools
         mcpServers: { ryosanki: server },
-        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'explore', 'ops', 'skill', 'save_skill', 'computer'].map(t => `mcp__ryosanki__${t}`),
+        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'explore', 'ops', 'skill', 'save_skill', 'add_provider', 'computer'].map(t => `mcp__ryosanki__${t}`),
         strictMcpConfig: true,
         settingSources: [], // ~/.claude/settings.json can't change model, tools or hooks
         // Connectors: ~75k tokens of schemas per step otherwise. Auto memory: Claude Code's MEMORY.md for this
