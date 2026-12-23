@@ -8,7 +8,7 @@ import { join } from 'node:path'
 
 const home = (process.env.HOME = mkdtempSync(join(tmpdir(), 'ryosanki-remote-'))) // never the user's
 mkdirSync(join(home, '.ryosanki'))
-const { address, answers, hangUp, HOST, isUp, look, magicPacket, onConnect, reach, SSH, sshRun, test: tryModel, waits } = await import('./remote.ts')
+const { address, answers, hangUp, HOST, isUp, look, magicPacket, onConnect, reach, SSH, sshRun, test: tryModel, tunnelled, waits } = await import('./remote.ts')
 const { chatQuery, loadProviders, PROVIDERS, saveProvider, until } = await import('./openai.ts')
 const { listProviders, nameFor } = await import('./providers.ts')
 
@@ -185,6 +185,11 @@ test('/providers: only the row you chose changes, only models that answered are 
   assert.ok(!/sk-(work|home)/.test(out))
   await press('work', 'toggle')
   assert.equal(JSON.parse(readFileSync(PROVIDERS, 'utf8')).work.off, true)
+})
+
+test('tunnelled: only a port that ssh itself listens on', async () => {
+  assert.equal(await tunnelled(await serve({})), false)
+  assert.equal(await tunnelled(await free()), false)
 })
 
 test('address and names', () => {

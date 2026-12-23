@@ -238,13 +238,16 @@ export async function test(base: string, m: Found, kind: string, key?: string): 
 
 // Where the usual servers listen on this computer.
 export const PORTS: [string, number][] = [['ollama', 11434], ['lmstudio', 1234], ['llama.cpp', 8080], ['vllm', 8000]]
+// Is the port an ssh tunnel's? Then the server runs on another computer (without lsof: not known, so no).
+export const tunnelled = (port: string | number) =>
+  new Promise<boolean>(done => execFile('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fc'], { timeout: 2000 }, (_, out) => done(/^cssh$/m.test(String(out)))))
 export async function findLocal(known: string[]) {
   const all = await Promise.all(PORTS.map(async ([, port]) => {
     const base = `http://localhost:${port}/v1`
     const s = known.some(k => k.replace('127.0.0.1', 'localhost') === base) ? undefined : await maybe(look(base, undefined, 700))
-    return s?.models.length ? { base, ...s } : undefined
+    return s?.models.length ? { base, tunnel: await tunnelled(port), ...s } : undefined
   }))
-  return all.filter(s => !!s)
+  return all.filter(s => !!s).sort((a, b) => +a.tunnel - +b.tunnel)
 }
 
 // What the user types for an address: a port, host:port, or a URL; /v1 is added to a bare one.
