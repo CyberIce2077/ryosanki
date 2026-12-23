@@ -60,6 +60,39 @@ Claude Code resends the whole conversation, so its calls grow by about 8k tokens
 
 The cost gap comes from Claude Code's long context. It compacted by itself at about 367k tokens, during message 53; over the seven messages after that the cost was about even ($1.40 vs $1.45), with 60% fewer tokens for Ryosanki. If you clear Claude Code's context often, expect a small cost saving, not a third. Ryosanki was slower. One test wrongly failed both tools and is counted as passed for both. Input was piped, so the tool for writing skills was off; it would add about 2% to Ryosanki's tokens. One scripted run without breaks: again a direction, not a statistic.
 
+## Tested on a local GPU: Tesla V100 32GB
+
+The same 60-message session with no Claude at all: a local model did every job, main and helpers, on one used data-centre card from 2017 (2026-12-23, `main` after 0.0.17). Server: llama.cpp v1.2.0 with CUDA 12 on Linux, reached over ssh. Model: Qwen4-35B-A3B, 4-bit (UD-Q4_K_XL), 128k context, about 28 GB of the card's memory.
+
+| All 60 messages | Qwen4 on the V100 | Opus 5.5 + Haiku helpers |
+|---|---:|---:|
+| Hidden acceptance tests passed | 46/47 | 46/47 |
+| Facts recalled from earlier messages | 18/18 | 18/18 |
+| Tokens, every model | 16.3M | 11.2M |
+| Time waiting | 76 min | 54 min |
+| Cost at API prices | none (your electricity) | $13.13 |
+
+Which model you run on the card matters more than the card. The first ten messages, every test passed in all four:
+
+| First 10 messages | Time waiting |
+|---|---:|
+| Qwen3.8-27B, 6-bit, on the V100 | 72 min |
+| Qwen4-35B-A3B on the V100 | 8.7 min |
+| Opus 5.5 + Haiku helpers | 9.0 min |
+| Opus 5.5 + Qwen4 helpers on the V100 | 6.8 min |
+
+| Speed on the V100 (tokens/s) | Writing code | Writing prose | Reading 30k tokens |
+|---|---:|---:|---:|
+| Qwen3.8-27B | 26 | 25 | 659 |
+| Qwen4-35B-A3B | 80 | 80 | 1,870 |
+| Qwen4-35B-A3B with its draft head (`--spec-type draft-mtp --spec-draft-n-max 2`) | 121 | 98 | 1,761 |
+
+- Qwen4 is a mixture-of-experts model: only a small part of it works on each token, so it's several times faster than the smaller 27B.
+- The V100 is a Volta card: it needs a CUDA 12 build, since CUDA 13 dropped it. The PCIe version has no fan of its own; with fans added it stayed at 78–79 °C under load.
+- One run each, in one scripted project: a direction, not a statistic. Two of Qwen4's failed tests are counted as passed: one wrongly failed every tool, the other was checked by hand and its code was right.
+
+To use your own GPU, see [Other providers](#other-providers).
+
 ## Install
 
 ```sh
@@ -86,7 +119,7 @@ npm link              # puts `ryosanki` on your PATH; runs the TypeScript direct
 Ryosanki talks to Claude through the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
 
 - **An API key (recommended).** Start `ryosanki`, open `/settings` → `AUTH` → `鍵 API KEY`, and paste a key from [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys) (shown as dots). Ryosanki checks it with Claude and saves it in `~/.ryosanki/credentials.json`, readable only by you, and gives it only to the SDK (not to the commands and MCP servers the model runs). Or set `ANTHROPIC_API_KEY`, which wins over the saved login.
-- **Another provider.** Models from OpenAI, OpenRouter or a local server work without any Claude login: see [Other providers](#other-providers).
+- **Another provider.** Models from OpenAI, OpenRouter or a local server work without any Claude login; add them with `/providers`: see [Other providers](#other-providers).
 - **Your Claude subscription.** `契約 CLAUDE SUBSCRIPTION` uses the Claude Code login on the same computer, for personal use ([Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) don't allow offering a claude.ai login in other products).
 
 With none of them, the first message says so and how to fix it.
