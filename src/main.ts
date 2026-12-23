@@ -466,7 +466,7 @@ const MAX_HANDOVERS = 5 // auto continue's turns in a row (see handle)
 const SETTINGS = [
   { key: 'auto.continue', label: 'AUTO CONTINUE', detail: `at the step or context limit, save the task and go on in a new turn (${MAX_HANDOVERS} in a row at most)` },
   { key: 'loop.check', label: 'LOOP CHECK', detail: 'stop a turn that runs the same tool with the same input and result 3 times in a row' },
-  { key: 'skills.write', label: 'WRITE SKILLS', detail: 'the main model may save a procedure it worked out as a skill; asks you first, in bypass too' },
+  { key: 'skills.write', label: 'WRITE SKILLS', detail: 'saves procedures as skills, asks you first' },
 ]
 const setting = (key: string) => store.getSetting(key) !== 'off'
 const settingsLine = () => telemetry(SETTINGS.map(x => [x.label, setting(x.key) ? 'ON' : 'OFF'] as [string, string]))
