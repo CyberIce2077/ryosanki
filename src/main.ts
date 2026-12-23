@@ -18,7 +18,7 @@ import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
 import { listTasks, onTaskChange } from './tasks.ts'
 import { ago, pickSession, titleCard } from './picker.ts'
 import { check as macCheck } from './mac.ts'
-import { approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
+import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
 import { statsRows, tally } from './stats.ts'
 import { GATE, hitLine, openStore } from './store.ts'
@@ -343,18 +343,24 @@ async function permissions(arg: string) {
   const now = store.getSetting(BYPASS_ALL) === 'on' ? 3 : store.getSetting(BYPASS_HERE) === 'on' ? 2 : bypassSession ? 1 : 0
   const typed = MODES.indexOf(arg.trim().toLowerCase() as (typeof MODES)[number])
   if (arg.trim() && typed < 0) return ui.write(`${alert(' 警告 ')} ${red(`Unknown mode ${arg.trim()}.`)} Modes: ${MODES.join(', ')}.\n\n`)
+  const before = approvals()
+  const saved = () => approvals().map(p => ({
+    label: p, ...(skillsOff().includes(APPROVED) ? { mark: dim('○'), detail: 'OFF in /skills · asks' } : { mark: green('✓'), detail: 'runs without asking' }),
+    section: 'ALWAYS APPROVED  常時 in this project · Enter: remove',
+  }))
   const i = typed >= 0 ? typed : await ui.pickMode(`${orange('権限')} ${styleText('bold', 'PERMISSIONS')} ${dim('·')} ${styleText('bold', 'THIS PROJECT')}`, [
     { label: '標準 NORMAL', detail: 'reads run freely, the rest asks (提訴)' },
     { label: '全承認 BYPASS · THIS SESSION', detail: 'every request approved without asking, until Ryosanki exits, not saved' },
     { label: '全承認 BYPASS · THIS PROJECT', detail: 'every request approved without asking, in this folder, saved' },
     { label: '全承認 BYPASS · EVERYWHERE', detail: 'every request approved without asking, every project and session, saved' },
-  ], now)
-  if (i === undefined) return ui.write(`${orangeDim('決定')} ${telemetry([['PERMISSIONS', MODE_NAMES[now]]])}  ${dim('kept')}\n\n`)
+  ], now, { rows: saved, remove: p => store.setSetting(approvedKey, JSON.stringify(approvals().filter(x => x !== p))) })
+  const removed = before.filter(p => !approvals().includes(p)).map(p => ['REMOVED', p] as [string, string])
+  if (i === undefined) return ui.write(`${orangeDim('決定')} ${telemetry([['PERMISSIONS', MODE_NAMES[now]], ...removed])}  ${dim(removed.length ? 'saved: asks again' : 'kept')}\n${process.stdin.isTTY ? '' : saved().map(r => `${r.mark} ${r.label}  ${dim(r.detail)}\n`).join('')}\n`) // piped: the saved approvals too
   store.setSetting(BYPASS_ALL, i === 3 ? 'on' : 'off')
   store.setSetting(BYPASS_HERE, i === 2 ? 'on' : 'off')
   bypassSession = i === 1
   showBypass()
-  ui.write(`${orangeDim('決定')} ${telemetry([['PERMISSIONS', MODE_NAMES[i]]])}  ${dim(i === 1 ? 'until Ryosanki exits: requests run without asking' : i ? 'saved: requests run without asking' : 'saved: requests ask again')}\n\n`)
+  ui.write(`${orangeDim('決定')} ${telemetry([['PERMISSIONS', MODE_NAMES[i]], ...removed])}  ${dim(i === 1 ? 'until Ryosanki exits: requests run without asking' : i ? 'saved: requests run without asking' : 'saved: requests ask again')}\n\n`)
 }
 // /computer (2026-12-17, the user picked S-A R-A A-A from docs/computer-drafts.ts; the defaults for the rest): the tool's
 // switch (global like every command, on unless turned off: the user, 2026-12-17, "the TOOL in COMPUTER should be ON by default"), each app's access in this project (settings
@@ -515,7 +521,7 @@ const commands: Command[] = [
   { name: '/model', desc: 'Choose the model and effort', run: setModel },
   { name: '/skills', desc: 'See and turn on or off the skills the agents use', run: listSkills },
   { name: '/mcp', desc: 'See, add, sign in to and turn on or off the MCP servers', run: listMcp },
-  { name: '/permissions', desc: 'Ask before actions, or approve everything (bypass)', run: permissions },
+  { name: '/permissions', desc: 'Ask before actions or approve everything (bypass), and remove saved approvals', run: permissions },
   { name: '/settings', desc: 'Login (API key or subscription), auto continue and the loop check', run: settings },
   { name: '/computer', desc: 'Let the main model read and drive Mac apps, and which apps', run: computerScreen },
   { name: '/stats', desc: 'Tokens used by model and by job: this session, this project, everything', run: showStats },
@@ -703,7 +709,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: MODELS[model].id, effort, explorer: MODELS[modelOf('explore')].id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: MODELS[modelOf('ops')].id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: approvals(), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: MODELS[model].id, effort, explorer: MODELS[modelOf('explore')].id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: MODELS[modelOf('ops')].id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   // F-B: what's wrong in red, how to fix it (after the first ' · ') dim.

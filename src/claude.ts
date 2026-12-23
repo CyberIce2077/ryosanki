@@ -13,7 +13,7 @@ import { createSdkMcpServer, query, tool, type Options, type SDKMessage, type SD
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { approvedSkill, APPROVED, bashPattern, forAgent, loadSkills, type Skill } from './skills.ts'
+import { approvedSkill, bashPattern, forAgent, loadSkills, type Skill } from './skills.ts'
 import { looksRead, type Conn } from './mcp.ts'
 import { BASH_MAX, BASH_TIMEOUT, readJob, run, startJob } from './jobs.ts'
 import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
@@ -155,9 +155,9 @@ export type Result = { reply: string; final?: string; tools: ToolCall[]; usage?:
 // and greps the project and returns only its answer (none: no explore tool). The advisor option (a stronger model
 // consulted mid-turn) was tested and removed on 2026-12-13: it cost about as much as Opus alone.
 // ops: the helpers for work outside the code (email, chat, issues, the browser), with the servers findServers found.
-// skillsOff: skills turned off in /skills; approved: the project's 常時 approvals (patterns).
+// skillsOff: skills turned off in /skills; approved: the project's 常時 approvals (patterns), as they are now.
 // computer: the Mac tool, offered only while on in /computer; may: an app's access (never: refused, ask: the 提訴 request).
-export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: string[]; loopCheck?: boolean; computer?: ComputerAccess }
+export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; loopCheck?: boolean; computer?: ComputerAccess }
 export type ComputerAccess = { may: (app: string, act: boolean) => 'yes' | 'ask' | 'never'; grant: (app: string, always: boolean) => void; used: (app: string) => void }
 
 // A path inside the project folder, or an error: write and edit stay in the folder Ryosanki started in.
@@ -649,7 +649,7 @@ const tokensIn = (ms: ModelTokens[]) => ms.reduce((n, m) => n + m.input + m.outp
 export async function claudeTurn(prompt: string, cwd: string, events: Events, abort: AbortController, images: Image[] = [], models: Models = {}): Promise<Result> {
   const { effort = DEFAULT_EFFORT, model = MODELS[DEFAULT_MODEL].id, explorer = EXPLORER, explorerEffort = ROLES.explore.effort, ops: opsHelper } = models
   const servers = opsHelper?.servers ?? []
-  const skills = [...loadSkills(cwd, models.skillsOff), ...(models.approved?.length && !models.skillsOff?.includes(APPROVED) ? [approvedSkill(models.approved)] : [])]
+  const skills = [...loadSkills(cwd, models.skillsOff), ...(models.approved ? [approvedSkill(models.approved)] : [])]
   const main = forAgent(skills, 'main') // its job description (built-in skills/main + the user's) and tool rules
   let helper = { input: 0, output: 0, cost: 0 } // the helpers' calls this turn (explore, ops)
   // This turn's ops outputs in full, as "ops 1", "ops 2" (saved ones get "output N" handles after the turn).

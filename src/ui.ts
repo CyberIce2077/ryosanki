@@ -41,7 +41,9 @@ export const ACCESS = [
   { label: '削除 REMOVE      ', detail: 'off the list: the next use asks again' },
 ]
 // A row of /permissions or /settings; value: a row that's no switch (AUTH: the login in use), Enter opens its boxes.
-export type Row = { label: string; detail: string; value?: string }
+// section and mark: a saved approval (/permissions), under its section's heading like an app in /computer.
+export type Row = { label: string; detail: string; value?: string; section?: string; mark?: string }
+export type Saved = { rows: () => Row[]; remove: (label: string) => void }
 export type Toggled = { on: boolean[]; open?: number }
 type Secret = { text: string; lead: string; keep?: string }
 export type Command = { name: string; desc: string; run: (args: string) => void | Promise<void> } // args: the text after the name
@@ -615,7 +617,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const choose = async (qs: Question[]): Promise<(Answer | undefined)[]> => qs.map(() => undefined) // nobody to answer: skipped
     const pickSkills = async (_: SkillRow[], __: string): Promise<boolean[] | undefined> => undefined // nobody to pick: the list is printed
     const pickMcp = async (_: McpRow[], __: McpAct, ___?: () => void): Promise<boolean | undefined> => undefined // nobody to pick: the list is printed
-    const pickMode = async (_: string, __: { label: string; detail: string }[], ___: number): Promise<number | undefined> => undefined // piped: /permissions <mode>
+    const pickMode = async (_: string, __: Row[], ___: number, ____?: Saved): Promise<number | undefined> => undefined // piped: /permissions <mode>
     const pickToggles = async (_: string, __: Row[], ___: boolean[]): Promise<Toggled | undefined> => undefined // piped: the settings are printed
     const askSecret = async (_: string, __: string, ___?: string): Promise<string | undefined> => undefined // piped: nobody to paste
     const setDanger = (_: string) => {}
@@ -664,7 +666,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   let asking: { name: string; detail: string; always?: string; from: string; at: number; why: string; done: (d: Decision) => void } | undefined
   let danger = '' // bypass on: how far (THIS SESSION / THIS PROJECT / EVERYWHERE), signed on the status line
   // /permissions (2026-12-14, picked: the mode only): a radio list; current: the mode in force.
-  let moding: { title: string; rows: Row[]; at: number; current: number; done: (i?: number) => void; on?: boolean[]; secret?: Secret; table?: (w: number) => string[] } | undefined // on: a list of switches (/settings); secret: the key box; table: rows to read (/stats), at: the first one shown
+  let moding: { title: string; rows: Row[]; at: number; current: number; done: (i?: number) => void; back?: boolean; on?: boolean[]; secret?: Secret; table?: (w: number) => string[] } | undefined // on: a list of switches (/settings); secret: the key box; back: a box opened from the list, Esc goes back to it; table: rows to read (/stats), at: the first one shown
   const choices = (a: NonNullable<typeof asking>): ('approve' | 'always' | 'deny')[] => ['approve', ...(a.always ? (['always'] as const) : []), 'deny']
   // Questions from the main model (質問, design A picked 2026-12-13; notes, several questions, multi-select and the framed preview
   // added the same day, like Claude Code's): per question the highlighted row, your own words, the checked options and
@@ -864,8 +866,8 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     }
     if (moding) {
       const md = moding
-      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.secret ? '(PASTE · ENTER · ESC)' : md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : '(↑↓ · ENTER · ESC)')} `
-      live.push(title + orangeDim('═'.repeat(Math.max(0, w - cells(title)))))
+      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.secret ? '(PASTE · ENTER · ESC)' : md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : md.back ? '(↑↓ · ENTER · ESC BACK)' : '(↑↓ · ENTER · ESC)')} `
+      live.push(clip(title, w) + orangeDim('═'.repeat(Math.max(0, w - cells(title)))))
       if (md.secret) {
         // The key box (L-B): what's pasted shows as dots between its first and last characters, never in full.
         const t = md.secret.text
@@ -873,15 +875,24 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
         live.push(...wordWrap(md.secret.lead, w), clip(`${orange('KEY:')} ${shown}${orange('▏')}${!t && md.secret.keep ? styleText('dim', ` Enter keeps ${md.secret.keep}`) : ''}`, w))
       }
       if (tableRows) live.push(...tableRows.slice(md.at, md.at + room))
-      const lw = Math.max(0, ...md.rows.map(r => cells(r.label)))
+      const body: string[] = []
+      let selectedLine = 0
       const vw = Math.max(3, ...md.rows.map(r => cells(r.value ?? '')))
       md.rows.forEach((r, i) => {
-        const mark = r.value !== undefined ? ' ' : md.on ? (md.on[i] ? green('✓') : styleText('dim', '○')) : i === md.current ? '◉' : '○'
+        const lw = Math.max(...md.rows.filter(x => x.section === r.section).map(x => cells(x.label)))
+        if (r.section && r.section !== md.rows[i - 1]?.section) {
+          const [head, ...rest] = r.section.split('  ')
+          body.push('', clip(`${styleText('bold', orange(head))}  ${styleText('dim', rest.join('  '))}`, w))
+        }
+        if (i === md.at) selectedLine = body.length
+        const own = md.on || r.mark // the mark keeps its own colour
+        const mark = r.mark ?? (r.value !== undefined ? ' ' : md.on ? (md.on[i] ? green('✓') : styleText('dim', '○')) : i === md.current ? '◉' : '○')
         const state = r.value ?? (md.on?.[i] ? 'ON' : 'OFF')
         const text = `${r.label}${' '.repeat(lw - cells(r.label))}  ${md.on ? state + ' '.repeat(vw - cells(state)) + '  ' : ''}`
-        live.push(clip(`${i === md.at ? orange(`❯ ${md.on ? '' : mark}`) : `  ${md.on ? '' : mark}`}${md.on ? mark : ''} ${i === md.at ? orange(text) : text}${styleText('dim', r.detail)}`, w)) // /permissions as before
+        body.push(clip(`${i === md.at ? orange(`❯ ${own ? '' : mark}`) : `  ${own ? '' : mark}`}${own ? mark : ''} ${i === md.at ? orange(text) : text}${styleText('dim', r.detail)}`, w)) // /permissions as before
       })
-      live.push(orangeDim('═'.repeat(w)))
+      const from = Math.min(Math.max(0, selectedLine - room + 2), Math.max(0, body.length - room)) // the list scrolls with the selection
+      live.push(...body.slice(from, from + room), orangeDim('═'.repeat(w)))
     }
     if (jobbing && !asking && !questioning) {
       // In the input box's place like /mcp (P-B): HELPERS and JOBS sections; Enter: a job (D-B) or a helper's steps (D-A).
@@ -1243,7 +1254,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     if (skilling) return skillsDone()
     if (mcping) return mcping.cancel?.(), mcpDone()
     if (computing) return computerDone()
-    if (moding) return modeDone(undefined)
+    if (moding) return modeDone(undefined), moding && modeDone(undefined) // no to all: the list behind a box too
     if (jobbing) return jobsDone()
     if (input) return set(''), (histAt = history.length), render() // first clears the input, even while responding
     if (busy) return stop()
@@ -1650,16 +1661,30 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   function modeDone(i?: number) {
     const md = moding!
     moding = undefined
-    render()
     md.done(i)
+    if (moding) return // back to the list: still this screen
+    render()
     next()
   }
   // A radio list (/permissions): resolves with the picked row, or undefined when kept (Esc).
-  const pickMode = (title: string, rows: { label: string; detail: string }[], current: number) =>
+  // saved: rows under the modes, each removed like an app in /computer (Enter, then 削除 REMOVE), which counts at once.
+  const pickMode = (title: string, rows: Row[], current: number, saved?: Saved) =>
     new Promise<number | undefined>(done => {
-      moding = { title, rows, at: current, current, done }
+      const list = (at: number) => {
+        const all = [...rows, ...(saved?.rows() ?? [])]
+        moding = { title, rows: all, at: Math.min(at, all.length - 1), current, done: i => (i === undefined || i < rows.length ? done(i) : box(i, all[i].label)) }
+        render()
+      }
+      const box = (at: number, label: string) => {
+        moding = {
+          title: `${orange('権限')} ${styleText('bold', label)} ${styleText('dim', '·')} ${styleText('bold', 'THIS PROJECT')}`, back: true, at: 0, current: 0,
+          rows: [{ label: '常時 ALWAYS APPROVE', detail: 'runs without asking' }, { label: ACCESS[3].label.trim(), detail: ACCESS[3].detail }],
+          done: i => (i === 1 && saved!.remove(label), list(at)),
+        }
+        render()
+      }
       scroll = 0
-      render()
+      list(current)
     })
   // A list of switches (/settings): resolves with every row's on/off when closed (Enter or Esc: a switch counts once flipped).
   // A row with a value (AUTH) is no switch: Enter on it closes the list with open set to it, to open its own boxes.
