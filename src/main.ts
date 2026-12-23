@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Ryosanki: a model backend (today Claude through the Agent SDK, the user's own login) behind a Claude Code-style terminal UI, with sessions in SQLite
+// Ryosanki: a model backend (Claude through the Agent SDK, or any OpenAI-compatible provider) behind a Claude Code-style terminal UI, with sessions in SQLite
 // and hybrid search (keywords + embeddings) over them. Each call sends system + project memory + task
 // state + last turns with capped tool output, never the full history.
 // Usage: ryosanki                  start a new session
@@ -11,8 +11,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { styleText } from 'node:util'
 import { HOME, moveOld } from './home.ts'
-import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
+import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
 import { assemble, calibrate, cap, historyTokens, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
+import { isProviderModel, loadProviders } from './openai.ts'
 import { download, embed, hasModel, MODEL } from './embed.ts'
 import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
 import { listTasks, onTaskChange } from './tasks.ts'
@@ -145,24 +146,25 @@ const k = (s: string) => kn(tokens(s))
 // 2026-12-13). Search stays the local embedder (shown, not selectable).
 const roles = Object.keys(ROLES) as Role[]
 const isEffort = (e?: string): e is Effort => EFFORTS.includes(e as Effort)
-const choices = (r: Role): readonly ModelName[] => ROLES[r].choices
+const choices = (r: Role) => choicesOf(r, store.getSetting(`model.${r}`))
+// A helper never set goes with a provider's main model, so /model <provider/id> alone needs nothing from Claude.
 const modelOf = (r: Role): ModelName => {
-  const m = store.getSetting(`model.${r}`) as ModelName
-  return choices(r).includes(m) ? m : ROLES[r].model
+  const [m, main] = [store.getSetting(`model.${r}`), store.getSetting('model.main')] as ModelName[]
+  return choices(r).includes(m) ? m : isProviderModel(main) && choices(r).includes(main) ? main : ROLES[r].model
 }
 const effortOf = (r: Role, m: ModelName): Effort | undefined => {
   const d = 'effort' in ROLES[r] ? (ROLES[r] as { effort: Effort }).effort : undefined
-  if (!d) return undefined
+  if (!d || !modelInfo(m).effort) return undefined
   const e = store.getSetting(`effort.${r}.${m}`)
   return isEffort(e) ? e : d
 }
 let model = modelOf('main')
-let effort = effortOf('main', model)!
+let effort = effortOf('main', model)
 // Commands are global, not per session (2026-12-16, the user: "just like claude"): what /model or /permissions saved,
 // in this window or another Ryosanki, is read again before every message and command.
 const refresh = () => {
   model = modelOf('main')
-  effort = effortOf('main', model)!
+  effort = effortOf('main', model)
   ui.header(header())
   showBypass()
 }
@@ -174,15 +176,18 @@ const decided = (before = '') => {
 const rolesLine = () => telemetry(roles.map(r => [ROLES[r].label, `${modelOf(r).toUpperCase()}${effortOf(r, modelOf(r)) ? `/${effortOf(r, modelOf(r))!.toUpperCase()}` : ''}`] as [string, string]))
 // /model: the picker (design B, 2026-12-13); /model <name> [effort]: the main model directly (also when piped).
 async function setModel(arg: string) {
-  const [m, e] = arg.toLowerCase().split(/\s+/).filter(Boolean) as [ModelName | undefined, string | undefined]
+  const [typed, e] = arg.toLowerCase().split(/\s+/).filter(Boolean) as (string | undefined)[]
+  const m = choices('main').find(c => c.toLowerCase() === typed) ?? (typed as ModelName | undefined)
+  const { problem } = loadProviders()
+  if (problem) ui.write(`${alert(' 警告 ')} ${red(problem)}\n\n`)
   if (!m) {
     const rows = roles.map(r => ({
       name: ROLES[r].label,
       at: choices(r).indexOf(modelOf(r)),
       options: choices(r).map(c => ({
-        label: MODELS[c].label,
+        label: modelInfo(c).label,
         level: effortOf(r, c) && EFFORTS.indexOf(effortOf(r, c)!),
-        detail: telemetry([['COST', MODELS[c].cost.padEnd(3)]]) + (c === ROLES[r].model ? `  ${dim('DEFAULT')}` : ''),
+        detail: telemetry([...(isProviderModel(c) ? [['FROM', modelInfo(c).backend] as [string, string]] : []), ...(modelInfo(c).cost ? [['COST', modelInfo(c).cost!.padEnd(3)] as [string, string]] : [])]) + (c === ROLES[r].model ? `  ${dim('DEFAULT')}` : ''),
       })),
     }))
     const before = rolesLine()
@@ -614,7 +619,7 @@ async function summarizeTurns() {
   summarizing = true
   try {
     for (const t of store.unsummarized(id, KEEP_TURNS + SUMMARY_TURNS)) {
-      const { line, models, cost } = await summarize(t.text, MODELS[modelOf('summary')].id)
+      const { line, models, cost } = await summarize(t.text, modelInfo(modelOf('summary')).id)
       store.addModels(t.id, models, cost)
       if (!line) continue
       store.setSummary(t.id, line)
@@ -671,7 +676,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     // question about the game asked on purpose stayed at 0.99.
     // No state yet (the main model often sets it in the turn that asks): the previous message instead, 2026-12-13.
     const goal = state.split('\n').find(l => l.trim())?.trim() ?? turns.at(-1)?.user.slice(0, 300)
-    const picked = await pickRelevant(goal ? `${goal}\n${line}` : line, related.map(relatedText), MODELS[modelOf('rerank')].id).catch(() => undefined)
+    const picked = await pickRelevant(goal ? `${goal}\n${line}` : line, related.map(relatedText), modelInfo(modelOf('rerank')).id).catch(() => undefined)
     if (picked) (reranked = picked.models), (rerankCost = picked.cost)
     related = picked ? picked.picks.map(i => related[i]) : related.filter(r => r.score >= GATE.cut)
   }
@@ -709,7 +714,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: MODELS[model].id, effort, explorer: MODELS[modelOf('explore')].id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: MODELS[modelOf('ops')].id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   // F-B: what's wrong in red, how to fix it (after the first ' · ') dim.
@@ -723,7 +728,8 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     else fixed = Math.max(0, r.usage.start - tokens(sent))
   }
   // What the turn added: the message, then every step's replies, tool calls and results (real, from the backend).
-  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: r.usage.cost === undefined ? undefined : r.usage.cost + rerankCost, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
+  const cost = (r.usage?.cost ?? NaN) + rerankCost // not known for every model used: none saved
+  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: Number.isFinite(cost) ? cost : undefined, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
   // A cut-off turn says so in the saved reply (2026-12-14: an interrupted turn was saved as "I'll open Teams…" and read
   // as done by the next turns and by history search).
   const go = !!r.handover && setting('auto.continue') && handovers < MAX_HANDOVERS
@@ -787,7 +793,7 @@ const stripes = orange('╱'.repeat(10)) // as wide as the chip: 1 + 1 + 6 (量�
 const header = () =>
   [
     ` ${stripes}   ${styleText('bold', 'RYOSANKI')} ${dim(`v${VERSION}`)}`,
-    ` ${onRed(' ')}${eye('▪')}${onRed('量産機')}${eye('▪')}${onRed(' ')}   ${telemetry([['BACKEND', 'CLAUDE'], ['MODEL', `${model.toUpperCase()}/${effort.toUpperCase()}`], ['SESSION', turns.length || chatSaved ? id.slice(0, 8) : 'NEW']])}`,
+    ` ${onRed(' ')}${eye('▪')}${onRed('量産機')}${eye('▪')}${onRed(' ')}   ${telemetry([['BACKEND', modelInfo(model).backend], ['MODEL', `${modelInfo(model).short}${effort ? `/${effort.toUpperCase()}` : ''}`], ['SESSION', turns.length || chatSaved ? id.slice(0, 8) : 'NEW']])}`,
     ` ${stripes}   ${dim(branch ? `${folder} · ${branch}` : folder)}`,
   ].join('\n') + '\n\n'
 ui.header(header())

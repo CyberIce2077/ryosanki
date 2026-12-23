@@ -226,12 +226,13 @@ export function openStore(file: string) {
     })
   }
   const setSummary = (turnId: number, summary: string) => void db.prepare('UPDATE turns SET summary = ? WHERE id = ?').run(summary, turnId)
-  // Tokens and cost spent on a turn after it was saved (its summary), added to its usage record (for /stats).
+  // Tokens and cost spent on a turn after it was saved (its summary), added to its usage record (for /stats). A cost not
+  // known for one of them (a provider's model without a price) leaves the turn without one.
   const addModels = (turnId: number, models: ModelTokens[], cost = 0) => {
     const row = db.prepare('SELECT usage FROM turns WHERE id = ?').get(turnId) as { usage: string | null } | undefined
     if (!row?.usage) return
     const u = JSON.parse(row.usage) as Usage
-    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, cost: u.cost === undefined ? undefined : u.cost + cost, models: [...(u.models ?? []), ...models] }), turnId)
+    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, cost: u.cost === undefined || !Number.isFinite(cost) ? undefined : u.cost + cost, models: [...(u.models ?? []), ...models] }), turnId)
   }
 
   // Every turn's usage, for /stats; background: the helpers it started with delegate (their tokens aren't in its usage).

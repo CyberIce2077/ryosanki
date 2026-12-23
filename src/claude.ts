@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { stripVTControlCharacters } from 'node:util'
-import { createSdkMcpServer, query, tool, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, query as claudeQuery, tool, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -19,7 +19,12 @@ import { BASH_MAX, BASH_TIMEOUT, readJob, run, startJob } from './jobs.ts'
 import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
 import { ACTIONS, callLine, computer, LOOKS } from './mac.ts'
 import { HOME } from './home.ts'
+import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
 import { cap, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
+
+// Who answers: Claude through the Agent SDK, or for a model named provider/id that provider's API (openai.ts), which takes
+// the same call and yields the same messages, so everything below works with either.
+const query = ((q: Parameters<typeof claudeQuery>[0]) => (isProviderModel(q.options?.model) ? chatQuery(q) : claudeQuery(q))) as typeof claudeQuery
 
 // Every SDK call: no claude.ai connectors, no Claude Code auto memory, 5-minute cache (reasons at the main query), and
 // never auto-compact: Ryosanki rebuilds each turn from its own memory, so a turn that fills the window stops, is saved
@@ -36,6 +41,7 @@ const TITLE = 'ryosanki'
 // so a change in one open Ryosanki reaches the others at their next message.
 export const CREDENTIALS = join(HOME, 'credentials.json')
 const ENV_KEY = process.env.ANTHROPIC_API_KEY || undefined
+loadProviders() // before anything is started: takes the providers' keys out of process.env
 export type Login = { method: 'key' | 'subscription'; key?: string }
 export function login(): Login {
   try {
@@ -96,7 +102,14 @@ export const MODELS = {
   sonnet: { id: 'claude-sonnet-5-5', label: 'SONNET 5.5', cost: '$', speed: 'FAST' },
   opus: { id: 'claude-opus-5-5', label: 'OPUS 5.5', cost: '$$$', speed: 'SLOW' },
 } as const
-export type ModelName = keyof typeof MODELS
+export type ModelName = keyof typeof MODELS | ProviderModel
+// What /model and the header show of a model. A provider's: its own id, and its prices when the file has them.
+export function modelInfo(name: ModelName): { id: string; label: string; short: string; backend: string; cost?: string; effort: boolean } {
+  if (!isProviderModel(name)) return { ...MODELS[name], short: name.toUpperCase(), backend: 'CLAUDE', effort: true }
+  const m = loadProviders().models.find(m => m.name === name)
+  const [backend, id] = [name.slice(0, name.indexOf('/')).toUpperCase(), name.slice(name.indexOf('/') + 1).toUpperCase()]
+  return { id: name, label: id, short: id, backend, effort: !!m?.effort, ...(m?.price && { cost: `$${m.price.input}/$${m.price.output}` }) }
+}
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]
 // The jobs Ryosanki gives Claude models, each picked in /model (design B, 2026-12-13): main runs the turn; explore reads
@@ -113,7 +126,11 @@ export const ROLES = {
   rerank: { label: 'RERANK', choices: ['haiku', 'sonnet'], model: 'haiku' },
 } as const satisfies Record<string, { label: string; choices: readonly ModelName[]; model: ModelName; effort?: Effort }>
 export type Role = keyof typeof ROLES
-export const DEFAULT_MODEL: ModelName = ROLES.main.model
+// Every provider model can do every job (explore and ops need one with tools). saved: the model set for the job; a
+// provider's stays even when it's gone from the file, so its error says so and nothing moves to Claude unasked.
+export const choicesOf = (r: Role, saved?: string): ModelName[] =>
+  [...new Set<ModelName>([...ROLES[r].choices, ...loadProviders().models.filter(m => m.tools || (r !== 'explore' && r !== 'ops')).map(m => m.name), ...(isProviderModel(saved) ? [saved] : [])])]
+export const DEFAULT_MODEL: keyof typeof MODELS = ROLES.main.model
 export const DEFAULT_EFFORT: Effort = ROLES.main.effort
 export const EXPLORER = MODELS[ROLES.explore.model].id
 const READ_LINES = 500 // a read shows this many lines from offset; the model pages with offset
@@ -165,8 +182,11 @@ export function inside(cwd: string, path: string) {
   const full = resolve(cwd, path)
   const rel = relative(cwd, full)
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`${path} is outside the project folder ${cwd}`)
+  if (holdsKeys(full)) throw new Error(`${path} holds Ryosanki's own keys`)
   return full
 }
+// The files with API keys, however they're spelled or linked: with the home folder as the project, a key would reach the model.
+const holdsKeys = (full: string) => [CREDENTIALS, PROVIDERS].some(f => { try { return statSync(f).ino === statSync(full).ino } catch { return false } })
 
 // Lines matching a regular expression, as path:line: text, in a file or a folder (recursively; dot folders,
 // node_modules, binary and files over 1MB skipped). No approval: it only reads, like read. Lets the main model find the
@@ -182,7 +202,7 @@ export function grep(cwd: string, pattern: string, path = '.') {
       for (const e of readdirSync(full).sort()) if (!e.startsWith('.') && e !== 'node_modules') visit(resolve(full, e))
       return
     }
-    if (st.size > 1 << 20) return
+    if (st.size > 1 << 20 || holdsKeys(full)) return
     const text = readFileSync(full, 'utf8')
     if (text.includes('\0')) return
     text.split('\n').forEach((l, i) => {
@@ -317,7 +337,7 @@ export function parsePicks(reply: string, n: number) {
 const SAVED = /^<persisted-output>[\s\S]*?saved to: (\S+)/
 const savedFile = (path: string) => {
   const full = resolve(path)
-  if (!full.startsWith(join(homedir(), '.claude', 'projects') + '/') || !full.includes('/tool-results/')) throw new Error('only saved tool results can be read')
+  if (!(resultsDir() && full.startsWith(resultsDir() + '/')) && (!full.startsWith(join(homedir(), '.claude', 'projects') + '/') || !full.includes('/tool-results/'))) throw new Error('only saved tool results can be read')
   return full
 }
 const saved = (text: string) => { const path = text.match(SAVED)?.[1]; try { return path ? readFileSync(savedFile(path), 'utf8') : text } catch { return text } }
@@ -557,7 +577,7 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
           if (b.type === 'tool_result') raw.push(saved(typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n')))
       if (m.type === 'result') {
         const u = m.usage // this call's (per turn in an open query)
-        used = { input: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens, output: u.output_tokens, cost: 0 }
+        used = { input: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens, output: u.output_tokens, cost: isProviderModel(model) ? m.total_cost_usd : 0 }
         models = usedSince(h.seen, m.modelUsage)
         h.seen = structuredClone(m.modelUsage)
         answer = m.subtype === 'success' ? m.result : failedAnswer(m.subtype, notes)
@@ -576,7 +596,7 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
     abort.signal.removeEventListener('abort', stop)
     h.busy = false
   }
-  if (!models.length && steps.input) (models = [{ role: 'ops', model, ...steps }]), (used = { input: steps.input, output: steps.output, cost: 0 }) // cut off: counted from its steps
+  if (!models.length && steps.input) (models = [{ role: 'ops', model, ...steps }]), (used = { input: steps.input, output: steps.output, cost: isProviderModel(model) ? NaN : 0 }) // cut off: counted from its steps
   // Kept for the next call while the cache is warm; retired when it's another call's own helper, too big, or ended.
   if (helpers.get(key) === h && KEEP_MS > 0 && h.context < CONTEXT_CAP && !abort.signal.aborted) h.timer = setTimeout(h.close, KEEP_MS).unref()
   else h.close()
@@ -644,6 +664,7 @@ function stepsOf(ctl: TaskCtl) {
 }
 const BACKGROUND_OPS_TIMEOUT = 15 * 60_000 // a background ops task may take longer than one inside a turn
 const modelLabel = (id: string) => Object.values(MODELS).find(m => m.id === id)?.label ?? id
+const known = (cost: number) => (Number.isFinite(cost) ? cost : undefined) // NaN: a provider's model without a price
 const tokensIn = (ms: ModelTokens[]) => ms.reduce((n, m) => n + m.input + m.output, 0)
 
 export async function claudeTurn(prompt: string, cwd: string, events: Events, abort: AbortController, images: Image[] = [], models: Models = {}): Promise<Result> {
@@ -894,6 +915,21 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
   let start = 0 // input of the first step
   let last = { input: 0, output: 0 } // the latest step
   let error: string | undefined
+  // What a step sent. Claude says it when the step starts, a provider's API when it ends (done: that was its last step).
+  const counted = (u: { input_tokens: number | null; cache_read_input_tokens: number | null; cache_creation_input_tokens: number | null }, step: number, done = false) => {
+    const input = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+    if (!input) return false
+    last = { input, output: 0 }
+    so.input += last.input
+    so.cached += u.cache_read_input_tokens ?? 0
+    so.written += u.cache_creation_input_tokens ?? 0
+    start ||= last.input
+    const full = Math.round((last.input / window) * 100)
+    if (last.input >= STOP_AT * window && !done) stop({ handover: `CONTEXT ${full}%` })
+    else if (!wrapping && (step >= WRAP_STEPS || last.input >= WRAP_AT * window)) wrapping = step >= WRAP_STEPS ? `STEP ${step} OF ${MAX_STEPS}` : `CONTEXT ${full}%`
+    return true
+  }
+  let sized = false // this step's input is counted
   try {
     const q = query({
       prompt: input(),
@@ -951,16 +987,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         else if (b.type === 'text') show({ phase: 'writing', tool: undefined, detail: undefined })
         else if (b.type === 'tool_use') show({ phase: 'calling', tool: b.name.replace(/^mcp__ryosanki__/, ''), detail: undefined })
       } else if (m.type === 'stream_event' && m.event.type === 'message_start') {
-        const u = m.event.message.usage
-        last = { input: u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: 0 }
-        so.input += last.input
-        so.cached += u.cache_read_input_tokens ?? 0
-        so.written += u.cache_creation_input_tokens ?? 0
-        start ||= last.input
-        const step = now.step + 1
-        const full = Math.round((last.input / window) * 100)
-        if (last.input >= STOP_AT * window) stop({ handover: `CONTEXT ${full}%` })
-        else if (!wrapping && (step >= WRAP_STEPS || last.input >= WRAP_AT * window)) wrapping = step >= WRAP_STEPS ? `STEP ${step} OF ${MAX_STEPS}` : `CONTEXT ${full}%`
+        sized = counted(m.event.message.usage, now.step + 1)
         streamed = 0
         thinking = 0
         blocks.length = 0
@@ -971,6 +998,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           events.text('\n\n')
         }
       } else if (m.type === 'stream_event' && m.event.type === 'message_delta') {
+        if (!sized) counted(m.event.usage, now.step, m.event.delta.stop_reason !== 'tool_use')
         last.output = m.event.usage.output_tokens
         outDone += last.output
         so.output += last.output
@@ -986,13 +1014,14 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         const u = m.usage
         const input = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
         const thinking = Object.values(m.modelUsage).reduce((n, x) => n + (x.thinkingTokens ?? 0), 0)
-        usage = { input, cached: u.cache_read_input_tokens, written: u.cache_creation_input_tokens, output: u.output_tokens, thinking, steps: now.step, start, cost: m.total_cost_usd + helper.cost, added: last.input + last.output - start, ...(helper.cost && { helper }), models: [...tokensOf('main', m.modelUsage).map(x => (x.model === model ? x : { ...x, role: 'sdk' })), ...helpers] }
+        usage = { input, cached: u.cache_read_input_tokens, written: u.cache_creation_input_tokens, output: u.output_tokens, thinking, steps: now.step, start, cost: known(m.total_cost_usd + helper.cost), added: last.input + last.output - start, ...(helper.cost && { helper }), models: [...tokensOf('main', m.modelUsage).map(x => (x.model === model ? x : { ...x, role: 'sdk' })), ...helpers] }
         if (m.subtype === 'error_max_turns') stopped ??= { handover: `STEP LIMIT ${MAX_STEPS}` }
         else if (m.subtype !== 'success') error ??= m.errors.join(' ') || m.subtype
         close() // the CLI exits once its input ends
       }
     }
   } catch (e) {
+    if (e instanceof WindowFull && now.step) stopped ??= { handover: 'CONTEXT 100%' }
     error = abort.signal.aborted ? 'Interrupted.' : (error ?? (e as Error).message) // the SDK throws after an error message (not signed in): keep that message's words
   }
   if (stopped) error = stopped.error // Ryosanki's own stop: a loop is an error, a handover isn't
@@ -1002,7 +1031,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
   returned = true
   for (const c of running.values()) tools.push({ ...c, output: `(interrupted while running${error ? `: ${error}` : ''})` })
   if (!usage && (so.input || helpers.length))
-    usage = { ...so, steps: now.step, start, cost: helper.cost, added: last.input + last.output - start, partial: true, ...(helper.cost && { helper }), models: [...(so.input ? [{ role: 'main', model, ...so }] : []), ...helpers] }
+    usage = { ...so, steps: now.step, start, cost: isProviderModel(model) ? undefined : known(helper.cost), added: last.input + last.output - start, partial: true, ...(helper.cost && { helper }), models: [...(so.input ? [{ role: 'main', model, ...so }] : []), ...helpers] }
   // The main model wrapped up as asked: it ends with the mark (taken out of the reply).
   const marked = !stopped && !error && told && reply.trim().endsWith(CONTINUE_MARK)
   const handover = stopped?.handover ?? (marked ? wrapping : undefined)
