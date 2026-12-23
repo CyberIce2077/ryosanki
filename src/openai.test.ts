@@ -99,7 +99,7 @@ test('a turn: reasoning, parallel tool calls in pieces, their results, the reply
   assert.equal(r.log.text, r.reply)
   assert.deepEqual(r.log.thoughts, ['let me look'])
   assert.deepEqual(r.log.asks, ['bash echo $MOCK_KEY-end'])
-  assert.deepEqual(results(1), ['     1\talpha', '-end']) // in order, and the key isn't in bash's environment
+  assert.deepEqual(results(1), ['1\talpha', '-end']) // in order, and the key isn't in bash's environment
   assert.equal(asked[0].auth, 'Bearer sk-mock-secret-1234567890')
   assert.equal(asked[0].body.model, 'org/big')
   assert.equal(asked[0].body.reasoning_effort, 'high')

@@ -19,7 +19,7 @@ test('readView numbers lines, pages with offset and lists directories', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ryosanki-'))
   writeFileSync(join(dir, 'f.txt'), 'one\ntwo\nthree')
   mkdirSync(join(dir, 'sub'))
-  assert.equal(readView(join(dir, 'f.txt'), 1, 1), '     2\ttwo\n[1 more lines; read again with offset 2]')
+  assert.equal(readView(join(dir, 'f.txt'), 1, 1), '2\ttwo\n[1 more lines; read again with offset 2]')
   assert.equal(readView(dir), 'f.txt\nsub/')
 })
 

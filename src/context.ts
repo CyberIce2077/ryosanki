@@ -74,6 +74,9 @@ export const SUMMARY_TURNS = 15 // turns before the last KEEP_TURNS sent as one-
 // what it needs anyway (DECISIONS.md, the weather session: 14.5k → 7.1k, then ~15k → ~6k real).
 export const OLD_LINES = 5
 const OLD_INPUT = 500
+// A file the last turn read: only its handle. Its first and last lines (imports, closing braces) told the next turn
+// nothing, may be from before an edit, and the file is read again when it matters (2026-12-23).
+const oldOutput = (s: string, id?: number, name?: string) => (name === 'read' && s.split('\n').length > OLD_LINES * 2 ? cap(s, 0, 0, id) : cap(s, OLD_LINES, OLD_LINES, id))
 
 // Characters per token: code-heavy messages run ~2, prose ~4 (measured on real turns, 2026-12-13). Set from
 // The backend's real count after every turn (main.ts), within 1.5–4.5.
@@ -92,7 +95,7 @@ export function cap(output: string, head = 20, tail = 20, handle?: number): stri
   const lines = output.split('\n')
   if (lines.length <= head + tail) return output
   const open = handle ? `; open output ${handle}` : ''
-  return [...lines.slice(0, head), `[… ${lines.length - head - tail} lines elided${open} …]`, ...lines.slice(-tail)].join('\n')
+  return [...lines.slice(0, head), `[… ${lines.length - head - tail} lines elided${open} …]`, ...lines.slice(lines.length - tail)].join('\n')
 }
 
 // Lines offset+1 … offset+limit, then how to get the rest (`more` names the call: "read again", "open again").
@@ -102,8 +105,8 @@ export function page(lines: string[], offset: number, limit: number, more: strin
   return shown.join('\n') + (left > 0 ? `\n[${left} more lines; ${more} with offset ${offset + shown.length}]` : '')
 }
 
-const render = (t: Turn, view: (s: string, id?: number) => string, max = Infinity) =>
-  [`user: ${t.user}`, ...during(t.steps), ...t.tools.map(c => `[${c.name} ${clipped(c.input, max)}${c.input.length > max && t.id ? ` (open turn ${t.id})` : ''}]\n${view(c.output, c.id)}`), `assistant: ${t.reply}`].join('\n')
+const render = (t: Turn, view: (s: string, id?: number, name?: string) => string, max = Infinity) =>
+  [`user: ${t.user}`, ...during(t.steps), ...t.tools.map(c => `[${c.name} ${clipped(c.input, max)}${c.input.length > max && t.id ? ` (open turn ${t.id})` : ''}]\n${view(c.output, c.id, c.name)}`), `assistant: ${t.reply}`].join('\n')
 
 // An older turn: the message, one line naming each tool call with its output's handle, the reply.
 const brief = (t: Turn) =>
@@ -120,7 +123,7 @@ export function assemble(memory: string, state: string, turns: Turn[], keep = KE
     memory: `# Project memory\n${memory || '(empty)'}`,
     state: `# Task state\n${state || '(empty)'}`,
     earlier: older.map(t => `turn ${t.id}: ${t.summary}`).join('\n'),
-    turns: recent.map((t, i) => (i < recent.length - 1 ? brief(t) : render(t, (s, id) => cap(s, OLD_LINES, OLD_LINES, id), OLD_INPUT))).join('\n\n'),
+    turns: recent.map((t, i) => (i < recent.length - 1 ? brief(t) : render(t, oldOutput, OLD_INPUT))).join('\n\n'),
   }
   return { prompt: Object.values(parts).filter(Boolean).join('\n\n'), parts, kept: recent.length }
 }
