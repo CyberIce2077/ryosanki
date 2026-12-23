@@ -1,6 +1,6 @@
 ---
 name: local-ai
-description: Use when the user wants to run their own AI model for Ryosanki, on this computer or on another one over ssh (e.g. "help me use my Linux box with a 24GB GPU as a provider", "set up Ollama", "which model fits my GPU"), or when a provider of theirs doesn't work.
+description: Use when the user wants to run their own AI model for Ryosanki, on this computer or on another one over ssh (e.g. "help me add my server", "help me use my Linux box with a 24GB GPU as a provider", "set up Ollama", "which model fits my GPU"), or when a provider of theirs doesn't work.
 agents: main
 ---
 # Setting up the user's own AI as a provider
@@ -9,7 +9,7 @@ You look and set up the server with bash; the user adds it in `/providers`, whic
 
 ## 1. Look first (reading only)
 
-Ask only what you can't find out: this computer or another one, and its ssh name if it's another.
+If the user named a computer, that's its ssh name: look at it before you ask or say anything about it. What earlier sessions say about its hardware can be old, so don't repeat it, and don't recommend from it: only what you see now counts. A server or computer the user wants to "add" is a provider, unless they say MCP. Ask only what you can't find out.
 
 - Over ssh, always `ssh -o BatchMode=yes -o ConnectTimeout=10 <name> '<command>'`, so it can't hang on a password. If it can't sign in, the user runs `ssh <name>` once in their own terminal (accepts its key), and `ssh-copy-id <name>` if it asks for a password. Don't ask for passwords.
 - GPU and memory: `nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv`; AMD `rocm-smi --showmeminfo vram`; a Mac `sysctl -n machdep.cpu.brand_string hw.memsize`. Also `free -g`, `df -h ~`, `uname -sm`.
