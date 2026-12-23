@@ -14,6 +14,8 @@ import { HOME, moveOld } from './home.ts'
 import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
 import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
 import { isProviderModel, loadProviders } from './openai.ts'
+import { listProviders } from './providers.ts'
+import { onConnect } from './remote.ts'
 import { download, embed, hasModel, MODEL } from './embed.ts'
 import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
 import { listTasks, onTaskChange } from './tasks.ts'
@@ -525,6 +527,7 @@ async function showStats() {
 const commands: Command[] = [
   { name: '/exit', desc: 'Exit Ryosanki', run: () => ui.close() },
   { name: '/model', desc: 'Choose the model and effort', run: setModel },
+  { name: '/providers', desc: 'Add local AI, a computer over ssh or a web API, and choose their models', run: () => listProviders(ui) },
   { name: '/skills', desc: 'See and turn on or off the skills the agents use', run: listSkills },
   { name: '/mcp', desc: 'See, add, sign in to and turn on or off the MCP servers', run: listMcp },
   { name: '/permissions', desc: 'Ask before actions or approve everything (bypass), and remove saved approvals', run: permissions },
@@ -788,6 +791,8 @@ onJobChange(e => {
   line('監視', e.kind === 'failed' ? 'FAILED' : 'ENDED', [time, ['EXIT', e.exit]], e.away ? 'while Ryosanki was closed' : '')
   if (!e.away) ui.send(`(From Ryosanki, not the user) Background job ${e.id} ${e.kind} (exit ${e.exit}): ${clip(e.title, 120)}. Read its output with the job tool and carry on or report.`)
 })
+// S-A (2026-12-23): a provider on another computer that a message needed: switched on, started, connected.
+onConnect(n => n.name.startsWith('+') || ui.write(`${orangeDim('供給')} ${telemetry([[n.name.toUpperCase(), n.what], ...(n.what === 'CONNECTED' ? [['TIME', runtime(n.ms)] as [string, string]] : [])])}  ${dim(n.note)}\n\n`))
 // Background helper tasks, the same C-A lines with HELPER (picked 2026-12-15, docs/helpers-drafts.ts). When one ends or
 // fails, the main model gets its answer as a message (a new turn when idle); stopped by the user, it hears it next time.
 onTaskChange(e => {

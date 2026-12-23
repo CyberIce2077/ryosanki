@@ -2,7 +2,7 @@
 // llama.cpp, vLLM…) with plain fetch. It takes the Agent SDK's query() call and yields its messages, so claude.ts runs the
 // same turn, tools, helpers, limits, steering and loop check on any model; only who answers differs (query() there
 // picks this one for a model named provider/id). Providers live in ~/.ryosanki/providers.json (README).
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,6 +14,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolResultSchema, ListToolsResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { HOME } from './home.ts'
+import { reach, SSH, type Ssh } from './remote.ts'
 
 export const PROVIDERS = join(HOME, 'providers.json')
 const WHERE = '~/.ryosanki/providers.json'
@@ -23,39 +24,57 @@ const MODEL = z.strictObject({
   context: z.number().int().positive(), effort: z.boolean().default(false), tools: z.boolean().default(true), images: z.boolean().default(false),
   price: z.strictObject({ input: z.number().min(0), output: z.number().min(0), cached: z.number().min(0).optional() }).optional(),
 })
-const FILE = z.record(z.string().regex(/^[\w.-]+$/), z.strictObject({
-  baseUrl: z.url({ protocol: /^https?$/ }), key: z.string().min(1).optional(), keyEnv: z.string().min(1).optional(), models: z.record(z.string().regex(/^\S+$/), MODEL),
-}))
+// baseUrl, or ssh: the server is on another computer (remote.ts). off: turned off in /providers.
+const PROVIDER = z.strictObject({
+  baseUrl: z.url({ protocol: /^https?$/ }).optional(), ssh: SSH.optional(), key: z.string().min(1).optional(), keyEnv: z.string().min(1).optional(), off: z.boolean().optional(), models: z.record(z.string().regex(/^\S+$/), MODEL),
+}).refine(p => !p.baseUrl !== !p.ssh, 'needs a baseUrl or ssh (one of them)')
+const FILE = z.record(z.string().regex(/^[\w.-]+$/), PROVIDER)
+export type Provider = z.input<typeof PROVIDER>
 export type ProviderModel = `${string}/${string}`
-type Model = z.infer<typeof MODEL> & { name: ProviderModel; provider: string; id: string; baseUrl: string; key?: string; keyEnv?: string }
+type Model = z.infer<typeof MODEL> & { name: ProviderModel; provider: string; id: string; baseUrl: string; ssh?: Ssh; key?: string; keyEnv?: string }
 
 // Keys named by keyEnv, taken out of process.env the first time they're seen: bash commands, MCP servers and the Claude
 // CLI inherit process.env and must not get them.
 const envKeys = new Map<string, string>()
 // Read on every call, like the login, so an edit counts from the next message. problem never quotes the file: it holds keys.
-export function loadProviders(file = PROVIDERS): { models: Model[]; problem?: string } {
-  if (!existsSync(file)) return { models: [] }
+export function loadProviders(file = PROVIDERS): { models: Model[]; providers: Record<string, Provider>; problem?: string } {
+  if (!existsSync(file)) return { models: [], providers: {} }
   try {
     if (statSync(file).mode & 0o077) chmodSync(file, 0o600) // made by hand: readable only by the user from now on
     const text = readFileSync(file, 'utf8')
     for (const [, name] of text.matchAll(/"keyEnv"\s*:\s*"([^"]+)"/g)) // before parsing: a file with a mistake in it leaks nothing either
       if (process.env[name]) envKeys.set(name, process.env[name]), delete process.env[name]
     let json: unknown
-    try { json = JSON.parse(text) } catch { return { models: [], problem: `${WHERE} isn't valid JSON` } }
+    try { json = JSON.parse(text) } catch { return { models: [], providers: {}, problem: `${WHERE} isn't valid JSON` } }
     const r = FILE.safeParse(json)
-    if (!r.success) return { models: [], problem: `${WHERE}: ${r.error.issues[0].path.join(' › ') || 'file'}: ${r.error.issues[0].message}` }
+    if (!r.success) return { models: [], providers: {}, problem: `${WHERE}: ${r.error.issues[0].path.join(' › ') || 'file'}: ${r.error.issues[0].message}` }
     return {
-      models: Object.entries(r.data).flatMap(([provider, { models, ...p }]) =>
-        Object.entries(models).map(([id, m]) => ({ ...m, name: `${provider}/${id}` as const, provider, id, baseUrl: p.baseUrl.replace(/\/+$/, ''), keyEnv: p.keyEnv, key: p.key ?? envKeys.get(p.keyEnv ?? '') }))),
+      providers: json as Record<string, Provider>, // as written, so saving one doesn't fill in defaults
+      models: Object.entries(r.data).flatMap(([provider, { models, off, ...p }]) =>
+        Object.entries(off ? {} : models).map(([id, m]) => ({ ...m, name: `${provider}/${id}` as const, provider, id, baseUrl: p.baseUrl?.replace(/\/+$/, '') ?? '', ssh: p.ssh, keyEnv: p.keyEnv, key: p.key ?? envKeys.get(p.keyEnv ?? '') }))),
     }
   } catch (e) {
-    return { models: [], problem: `couldn't read ${WHERE} (${(e as NodeJS.ErrnoException).code})` }
+    return { models: [], providers: {}, problem: `couldn't read ${WHERE} (${(e as NodeJS.ErrnoException).code})` }
   }
 }
+// /providers adds, changes or (undefined) removes one; what the user wrote for the others stays as it is.
+export function saveProvider(name: string, p: Provider | undefined, file = PROVIDERS) {
+  const { problem } = loadProviders(file)
+  if (problem) throw new Error(problem)
+  const { [name]: _, ...rest } = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>) : {}
+  const next = p ? { ...rest, [name]: p } : rest
+  const r = FILE.safeParse(next)
+  if (!r.success) throw new Error(`${r.error.issues[0].path.join(' › ')}: ${r.error.issues[0].message}`)
+  writeFileSync(`${file}.new`, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
+  renameSync(`${file}.new`, file)
+}
+// A provider's key, from the file or its environment variable.
+export const keyOf = (p: Provider) => p.key ?? envKeys.get(p.keyEnv ?? '')
 export const isProviderModel = (name?: string): name is ProviderModel => !!name?.includes('/')
 function find(name: string) {
-  const { models, problem } = loadProviders()
+  const { models, providers, problem } = loadProviders()
   const m = models.find(m => m.name === name)
+  if (!m && providers[name.split('/')[0]]?.off) throw new Error(`${name.split('/')[0].toUpperCase()} is turned off · turn it on in /providers, or pick another model with /model`)
   if (!m) throw new Error(`${problem ?? `${name} isn't in ${WHERE}`} · fix the file, or pick another model with /model`)
   return m
 }
@@ -92,18 +111,26 @@ const RETRIES = 3 // after 1, 2 and 4 s, or as long as the API asks for, up to M
 const MAX_WAIT = 30_000
 const AGAIN = [408, 429, 500, 502, 503, 504, 529]
 const DROPPED = ['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']
+// Esc doesn't wait for a computer that's being switched on (the connection goes on for the next message).
+export const until = <T>(p: Promise<T>, signal: AbortSignal) =>
+  new Promise<T>((ok, no) => {
+    const stop = () => no(signal.reason)
+    signal.aborted ? stop() : signal.addEventListener('abort', stop, { once: true })
+    p.then(ok, no).finally(() => signal.removeEventListener('abort', stop))
+  })
 // ponytail: Node's fetch gives up when a server sends nothing for 5 minutes; a slow local model on a long prompt could hit it.
 async function send(m: Model, body: { reasoning_effort?: string }, signal: AbortSignal): Promise<Response> {
   for (let tries = 0; ; tries++) {
     let res: Response
+    const base = m.ssh ? await until(reach(m.provider, m.ssh, { check: tries > 0 }), signal) : m.baseUrl
     try {
       // redirect: the conversation goes to the address in the file or nowhere.
-      res = await fetch(`${m.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', ...(m.key && { authorization: `Bearer ${m.key}` }) }, body: JSON.stringify(body) })
+      res = await fetch(`${base}/chat/completions`, { method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', ...(m.key && { authorization: `Bearer ${m.key}` }) }, body: JSON.stringify(body) })
     } catch (e) {
       const code = ((e as Error).cause as { code?: string } | undefined)?.code
       if (signal.aborted) throw e
       if (tries < RETRIES && DROPPED.includes(code ?? '')) { await sleep(1000 * 2 ** tries, undefined, { signal }); continue }
-      throw new Error(`couldn't reach ${m.provider.toUpperCase()} at ${new URL(m.baseUrl).host} (${code ?? ((e as Error).cause as Error | undefined)?.message ?? (e as Error).name}) · is the server running, and its baseUrl right?`)
+      throw new Error(`couldn't reach ${m.provider.toUpperCase()} at ${m.ssh?.host ?? new URL(base).host} (${code ?? ((e as Error).cause as Error | undefined)?.message ?? (e as Error).name}) · is the server running, and its baseUrl right?`)
     }
     if (res.ok) return res
     const text = await res.text().catch(() => '')

@@ -357,7 +357,7 @@ test('providers.json: private, its keys out of the environment, never read by a 
   assert.equal(grep(home, 'baseUrl', '.ryosanki'), 'no matches')
   const bad = join(home, 'bad.json')
   writeFileSync(bad, '{ "p": { "key": "sk-secret" ')
-  assert.deepEqual(loadProviders(bad), { models: [], problem: "~/.ryosanki/providers.json isn't valid JSON" })
+  assert.deepEqual(loadProviders(bad), { models: [], providers: {}, problem: "~/.ryosanki/providers.json isn't valid JSON" })
   writeFileSync(bad, JSON.stringify({ p: { baseUrl: 'http://x', key: 'sk-secret', models: { m: {} } } }))
   assert.match(loadProviders(bad).problem!, /^~\/\.ryosanki\/providers\.json: p › models › m › context: /)
   const env = { ...process.env, SECRET_ONE: 'sk-1' }
