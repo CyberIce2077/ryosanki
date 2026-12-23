@@ -305,6 +305,7 @@ async function oneShot(prompt: string, system: string, model: string, role: stri
     options: {
       model, systemPrompt: system, tools: [], settingSources: [], strictMcpConfig: true, maxTurns: 1,
       settings: SDK_SETTINGS, persistSession: false, title: TITLE, env: sdkEnv(),
+      ...(isProviderModel(model) && { effort: 'none' as Options['effort'] }), // openai.ts's own: no thinking for one line
     },
   }))
     if (m.type === 'result') {
