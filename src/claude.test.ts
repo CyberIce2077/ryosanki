@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEdits, askUser, failedAnswer, grep, inside, parsePicks, readImage, readView, replace, usedSince } from './claude.ts'
+import { applyEdits, askUser, failedAnswer, grep, inside, parsePicks, readImage, readView, replace, stepTokens, usedSince } from './claude.ts'
 import { execFileSync } from 'node:child_process'
 import { looksRead } from './mcp.ts'
 
@@ -71,6 +71,18 @@ test("usedSince: a kept helper's call is the difference of the SDK's running tot
   assert.deepEqual(usedSince(before, after), [{ role: 'ops', model: 'claude-haiku-5-5', input: 20_268, output: 370, cached: 19_124, written: 1138 }])
   assert.deepEqual(usedSince(after, after), []) // nothing new: nothing recorded
   assert.equal(usedSince({}, before)[0].input, 34_900) // the first call: everything so far
+  const cost = (n: number, costBasis = 'list') => ({ h: { ...u(n, 1, 0, 0), costUSD: n / 8, costBasis } })
+  assert.equal(usedSince(cost(2), cost(6))[0].cost, 0.5) // the price too
+  assert.ok(!('cost' in usedSince(cost(2), cost(6, 'unknown'))[0])) // a guess isn't a price
+})
+
+test('stepTokens: a cut-off helper counts each finished call once, marked partial and without a price', () => {
+  const s = stepTokens('ops', 'small')
+  assert.deepEqual(s.models(), [])
+  assert.equal(s.models(true)[0].partial, true) // stopped in its first call: something is missing
+  const msg = (id: string, output: number) => ({ type: 'assistant', message: { id, usage: { input_tokens: 10, cache_read_input_tokens: 80, cache_creation_input_tokens: 10, output_tokens: output } } }) as unknown as Parameters<typeof s.add>[0]
+  for (const m of [msg('a', 1), msg('a', 5), msg('b', 7)]) s.add(m)
+  assert.deepEqual(s.models(), [{ role: 'ops', model: 'small', input: 200, output: 12, cached: 160, written: 20, partial: true }])
 })
 
 test('Esc in the 質問 box: the model is told to stop, not to decide the questions itself', async () => {

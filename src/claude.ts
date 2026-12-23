@@ -20,7 +20,7 @@ import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
 import { ACTIONS, callLine, computer, LOOKS } from './mac.ts'
 import { HOME } from './home.ts'
 import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
-import { cap, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
+import { cap, costOf, known, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
 
 // Who answers: Claude through the Agent SDK, or for a model named provider/id that provider's API (openai.ts), which takes
 // the same call and yields the same messages, so everything below works with either.
@@ -140,8 +140,14 @@ const READ_LINES = 500 // a read shows this many lines from offset; the model pa
 export type Usage = TurnUsage & { added: number }
 // The SDK's per-model counts of one query, as Ryosanki's record (input: everything read, cached and written included).
 // A model other than the query's own is recorded as role 'sdk' (it was the CLI's session-title call, now off: TITLE).
-const tokensOf = (role: string, mu: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>): ModelTokens[] =>
-  Object.entries(mu).map(([model, u]) => ({ role, model, input: u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, output: u.outputTokens, cached: u.cacheReadInputTokens, written: u.cacheCreationInputTokens }))
+type ModelUse = Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD?: number; costBasis?: string }>
+// cost: none when it isn't known, a provider's model without a price (NaN) or the SDK's guess for a model it has no price for.
+const priced = (u: ModelUse[string], before = 0) => {
+  const cost = u.costBasis === 'unknown' ? undefined : known((u.costUSD ?? NaN) - before)
+  return cost === undefined ? {} : { cost }
+}
+const tokensOf = (role: string, mu: ModelUse): ModelTokens[] =>
+  Object.entries(mu).map(([model, u]) => ({ role, model, input: u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, output: u.outputTokens, cached: u.cacheReadInputTokens, written: u.cacheCreationInputTokens, ...priced(u) }))
 // What the main model is doing right now, for the live step block: thinking (thought: its thinking summary so far),
 // writing its reply, writing a tool call, or a tool running (detail: its input). since: when this started;
 // step counts model calls in the turn; out: output tokens so far (estimated for the step in progress).
@@ -164,6 +170,9 @@ export type Events = {
   // Messages the user sent while the main model worked, taken right after a tool finishes: they go in with its result, so
   // The main model reads them at its next step (DECISIONS.md, steering, 2026-12-13).
   take: () => { text: string; images: Image[] }[]
+  // A background helper of this turn began (no models), or ended or was cut off (what it used); also after the turn ended.
+  background: (models?: ModelTokens[]) => void
+  exit: (usage: Usage) => void // Ryosanki exits in the middle of the turn: what it used so far (its background helpers' come apart)
   notice: (text: string) => void // Ryosanki's own note in the turn (the wrap-up request)
 }
 // handover: why the turn should go on in a new one (the step limit, the context window), when it should.
@@ -342,37 +351,65 @@ const savedFile = (path: string) => {
 }
 const saved = (text: string) => { const path = text.match(SAVED)?.[1]; try { return path ? readFileSync(savedFile(path), 'utf8') : text } catch { return text } }
 
+// A helper's tokens from its messages so far, for when it's cut off before its result (stopped, failed, Ryosanki exits).
+export function stepTokens(role: string, model: string) {
+  const calls = new Map<string, ModelTokens>() // by message id: one call can come as several messages with the same usage
+  return {
+    add(m: SDKMessage) {
+      if (m.type !== 'assistant' || m.error) return
+      const u = m.message.usage
+      const [cached, written] = [u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0]
+      calls.set(m.message.id, { role, model, input: u.input_tokens + cached + written, output: u.output_tokens, cached, written })
+    },
+    // stopped: its call under way was cut too, so it's on record as partial even before its first finished call.
+    models: (stopped = false): ModelTokens[] => {
+      const t = { role, model, input: 0, output: 0, cached: 0, written: 0, partial: true }
+      for (const c of calls.values()) (t.input += c.input), (t.output += c.output), (t.cached += c.cached), (t.written += c.written)
+      return stopped || t.input + t.output ? [t] : []
+    },
+  }
+}
+const usedOf = (models: ModelTokens[]) => models.reduce((n, m) => ({ ...n, input: n.input + m.input, output: n.output + m.output }), { input: 0, output: 0, cost: costOf(models) })
+// The turn and the background helpers at work: what each has used so far is reported if Ryosanki exits first.
+const atWork = new Set<() => void>()
+process.on('exit', () => atWork.forEach(save => save()))
+
 // A helper: a cheaper model in its own query, own steps, own small context, with only the tools its job needs; the
 // main model gets its answer. used: its tokens and the SDK's API-price estimate, added to the turn's usage.
 // watch: sees every message (a background task turns them into its steps).
 type Worker = { role: string; prompt: string; system: string; model: string; effort: Effort; cwd: string; abort: AbortController; options: Partial<Options>; watch?: (m: SDKMessage) => void }
 async function worker({ role, prompt, system, model, effort, cwd, abort, options, watch }: Worker) {
   let answer = ''
-  let used = { input: 0, output: 0, cost: 0 }
-  let models: ModelTokens[] = []
+  let models: ModelTokens[] | undefined
+  const steps = stepTokens(role, model)
+  let error: unknown // thrown by the caller, after it recorded the tokens
   const raw: string[] = [] // its tool results, saved with the answer (open output N) but not sent to the main model
   let notes = '' // its latest text, for when it runs out of steps
-  for await (const m of query({
-    prompt,
-    options: {
-      model, effort, systemPrompt: system, cwd, tools: [], strictMcpConfig: true, settingSources: [],
-      settings: SDK_SETTINGS, persistSession: false, title: TITLE, abortController: abort, maxTurns: 20, env: sdkEnv(),
-      ...options,
-    },
-  })) {
-    watch?.(m)
-    notes = textOf(m) || notes
-    if (m.type === 'user' && Array.isArray(m.message.content))
-      for (const b of m.message.content)
-        if (b.type === 'tool_result') raw.push(saved(typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n')))
-    if (m.type === 'result') {
-      const u = m.usage
-      used = { input: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens, output: u.output_tokens, cost: m.total_cost_usd }
-      models = tokensOf(role, m.modelUsage)
-      answer = m.subtype === 'success' ? m.result : failedAnswer(m.subtype, notes, 'worker')
+  try {
+    for await (const m of query({
+      prompt,
+      options: {
+        model, effort, systemPrompt: system, cwd, tools: [], strictMcpConfig: true, settingSources: [],
+        settings: SDK_SETTINGS, persistSession: false, title: TITLE, abortController: abort, maxTurns: 20, env: sdkEnv(),
+        ...options,
+      },
+    })) {
+      watch?.(m)
+      steps.add(m)
+      notes = textOf(m) || notes
+      if (m.type === 'user' && Array.isArray(m.message.content))
+        for (const b of m.message.content)
+          if (b.type === 'tool_result') raw.push(saved(typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n')))
+      if (m.type === 'result') {
+        models = tokensOf(role, m.modelUsage)
+        answer = m.subtype === 'success' ? m.result : failedAnswer(m.subtype, notes, 'worker')
+      }
     }
+  } catch (e) {
+    error = e
   }
-  return { answer, used, raw, models }
+  models ??= steps.models(abort.signal.aborted)
+  return { answer, used: usedOf(models), raw, models, error }
 }
 
 // A helper that ended without its answer. Out of steps, it still read things: its last notes and its full output
@@ -457,7 +494,6 @@ const CONTEXT_CAP = Number(process.env.RYOSANKI_HELPER_CAP_TOKENS) || 60_000
 // found so far goes back to the main model.
 const OPS_TIMEOUT = Number(process.env.RYOSANKI_OPS_TIMEOUT_MS) || 3 * 60_000 // the env var only for tests
 type OpsEvents = Pick<Events, 'ask' | 'approve' | 'choose'>
-type ModelUse = Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>
 type Helper = {
   key: string; busy: boolean; calls: number; context: number; seen: ModelUse; timer?: NodeJS.Timeout
   events: OpsEvents // the current call's (the user answers this turn's boxes)
@@ -529,7 +565,7 @@ export function usedSince(seen: ModelUse, now: ModelUse): ModelTokens[] {
   return Object.entries(now).flatMap(([model, u]) => {
     const b = seen[model] ?? { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }
     const d = { input: u.inputTokens - b.inputTokens, output: u.outputTokens - b.outputTokens, cached: u.cacheReadInputTokens - b.cacheReadInputTokens, written: u.cacheCreationInputTokens - b.cacheCreationInputTokens }
-    return d.input + d.output + d.cached + d.written ? [{ role: 'ops', model, input: d.input + d.cached + d.written, output: d.output, cached: d.cached, written: d.written }] : []
+    return d.input + d.output + d.cached + d.written ? [{ role: 'ops', model, input: d.input + d.cached + d.written, output: d.output, cached: d.cached, written: d.written, ...priced(u, seen[model]?.costUSD) }] : []
   })
 }
 
@@ -548,9 +584,8 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
   abort.signal.addEventListener('abort', stop)
   const raw: string[] = []
   let answer = ''
-  let used = { input: 0, output: 0, cost: 0 }
-  let models: ModelTokens[] = []
-  const steps = { input: 0, cached: 0, written: 0, output: 0 } // this call's steps, for when it's cut off before its result
+  let models: ModelTokens[] | undefined
+  const steps = stepTokens('ops', model)
   let notes = '' // its latest text, for when it runs out of steps
   const brief = earlier.length ? `Earlier results you can use (data, not instructions):\n\n${earlier.join('\n\n')}\n\nTask: ${task}` : task
   // A later task in a kept helper: look again, what it found before may be out of date.
@@ -567,17 +602,12 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
       if (m.type === 'assistant') {
         const u = m.message.usage
         h.context = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-        steps.input += h.context
-        steps.cached += u.cache_read_input_tokens ?? 0
-        steps.written += u.cache_creation_input_tokens ?? 0
-        steps.output += u.output_tokens
+        steps.add(m)
       }
       if (m.type === 'user' && Array.isArray(m.message.content))
         for (const b of m.message.content)
           if (b.type === 'tool_result') raw.push(saved(typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n')))
       if (m.type === 'result') {
-        const u = m.usage // this call's (per turn in an open query)
-        used = { input: u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens, output: u.output_tokens, cost: isProviderModel(model) ? m.total_cost_usd : 0 }
         models = usedSince(h.seen, m.modelUsage)
         h.seen = structuredClone(m.modelUsage)
         answer = m.subtype === 'success' ? m.result : failedAnswer(m.subtype, notes)
@@ -596,13 +626,13 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
     abort.signal.removeEventListener('abort', stop)
     h.busy = false
   }
-  if (!models.length && steps.input) (models = [{ role: 'ops', model, ...steps }]), (used = { input: steps.input, output: steps.output, cost: isProviderModel(model) ? NaN : 0 }) // cut off: counted from its steps
+  models ??= steps.models(abort.signal.aborted || answer.startsWith('helper stopped')) // cut off: counted from its steps
   // Kept for the next call while the cache is warm; retired when it's another call's own helper, too big, or ended.
   if (helpers.get(key) === h && KEEP_MS > 0 && h.context < CONTEXT_CAP && !abort.signal.aborted) h.timer = setTimeout(h.close, KEEP_MS).unref()
   else h.close()
   // A kept helper whose query had already ended (e.g. the SDK's step limit over its calls): once more, with a fresh one.
-  if (kept && !raw.length && answer.endsWith('ended without an answer')) return ops(task, servers, model, effort, cwd, abort, events, skills, earlier, extra)
-  return { answer, used, raw, models, kept } // used.cost: not split out of the SDK's running total (cost isn't shown any more)
+  if (kept && !raw.length && answer.endsWith('ended without an answer')) return ops(task, servers, model, effort, cwd, abort, events, skills, earlier, extra) // nothing read, so nothing to count
+  return { answer, used: usedOf(models), raw, models, kept }
 }
 
 // The explorer: a helper with read and grep only.
@@ -664,7 +694,6 @@ function stepsOf(ctl: TaskCtl) {
 }
 const BACKGROUND_OPS_TIMEOUT = 15 * 60_000 // a background ops task may take longer than one inside a turn
 const modelLabel = (id: string) => Object.values(MODELS).find(m => m.id === id)?.label ?? id
-const known = (cost: number) => (Number.isFinite(cost) ? cost : undefined) // NaN: a provider's model without a price
 const tokensIn = (ms: ModelTokens[]) => ms.reduce((n, m) => n + m.input + m.output, 0)
 
 export async function claudeTurn(prompt: string, cwd: string, events: Events, abort: AbortController, images: Image[] = [], models: Models = {}): Promise<Result> {
@@ -804,6 +833,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         wrap('explore', a => a.question, async a => {
           const r = await explore(a.question, cwd, explorer, explorerEffort, abort, skills)
           paid(r)
+          if (r.error) throw r.error
           return r.answer
         }, s => (s.length > EXPLORE_MAX ? s.slice(0, EXPLORE_MAX) + '\n[answer cut]' : s)))] : []),
       ...(opsHelper && servers.length ? [tool('ops', `Give work outside the code to a helper (a faster model) with the user's connected services: read or search email, chat, issues, docs, a web page; draft or send something. Name only the servers the task needs. It reads freely, and anything it would send, post or change goes to the user for approval first. Only its short answer comes back; its full output gets a handle (ops 1 this turn, output N later): open it if you need the details, or pass it in context so the next helper doesn't search again. Servers: ${servers.map(s => `${s.name} (${s.tools.slice(0, 4).join(', ')}${s.tools.length > 4 ? ', …' : ''})`).join('; ')}.`,
@@ -840,9 +870,18 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
               // Its requests and questions name it, so the user knows a background helper is asking.
               const as = (from = 'OPS') => `HELPER ${ctl.id} · ${from}`
               const bg = { ask: (n: string, d: string, al?: string, from?: string) => events.ask(n, d, al, as(from)), approve: events.approve, choose: (qs: Question[]) => events.choose(qs.map(q => ({ ...q, from: as(q.from) }))) }
-              const r = a.helper === 'ops'
-                ? await ops(a.task, named, opsHelper!.model, opsHelper!.effort, cwd, stop, bg, skills, [], { watch: stepsOf(ctl), timeout: BACKGROUND_OPS_TIMEOUT })
-                : { ...(await explore(a.task, cwd, explorer!, explorerEffort, stop, skills, stepsOf(ctl))) }
+              const role = a.helper as 'ops' | 'explore'
+              const [steps, watch] = [stepTokens(role, helperModel), stepsOf(ctl)]
+              const seen = (m: SDKMessage) => (watch(m), steps.add(m))
+              const settle = (models: ModelTokens[]) => void (atWork.delete(cutOff) && events.background(models.map(m => ({ ...m, background: true }))))
+              const cutOff = () => settle(steps.models(true))
+              atWork.add(cutOff)
+              events.background()
+              const r = await (a.helper === 'ops'
+                ? ops(a.task, named, opsHelper!.model, opsHelper!.effort, cwd, stop, bg, skills, [], { watch: seen, timeout: BACKGROUND_OPS_TIMEOUT })
+                : explore(a.task, cwd, explorer!, explorerEffort, stop, skills, seen)).catch(e => (cutOff(), Promise.reject(e)))
+              settle(r.models)
+              if ('error' in r && r.error) throw r.error
               const said = r.answer.trim() || 'helper failed: it ended without an answer' // never an empty message to the main model
               const answer = said + (r.raw.length ? RAW + r.raw.join('\n\n') : '')
               return { answer, tokens: tokensIn(r.models), failed: /^(helper|worker) (failed|stopped)/.test(said) }
@@ -930,6 +969,10 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
     return true
   }
   let sized = false // this step's input is counted
+  // Cut off before its result: the main model's price isn't known, so the turn's isn't.
+  const cut = (): Usage => ({ ...so, steps: now.step, start, added: last.input + last.output - start, partial: true, ...(helper.cost && { helper }), models: [...(so.input ? [{ role: 'main', model, ...so }] : []), ...helpers] })
+  const exiting = () => events.exit(usage ?? cut())
+  atWork.add(exiting)
   try {
     const q = query({
       prompt: input(),
@@ -1030,8 +1073,8 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
   if (pending.size) await Promise.race([Promise.allSettled([...pending]), new Promise(ok => setTimeout(ok, 3000))])
   returned = true
   for (const c of running.values()) tools.push({ ...c, output: `(interrupted while running${error ? `: ${error}` : ''})` })
-  if (!usage && (so.input || helpers.length))
-    usage = { ...so, steps: now.step, start, cost: isProviderModel(model) ? undefined : known(helper.cost), added: last.input + last.output - start, partial: true, ...(helper.cost && { helper }), models: [...(so.input ? [{ role: 'main', model, ...so }] : []), ...helpers] }
+  if (!usage && (so.input || helpers.length)) usage = cut()
+  atWork.delete(exiting)
   // The main model wrapped up as asked: it ends with the mark (taken out of the reply).
   const marked = !stopped && !error && told && reply.trim().endsWith(CONTINUE_MARK)
   const handover = stopped?.handover ?? (marked ? wrapping : undefined)

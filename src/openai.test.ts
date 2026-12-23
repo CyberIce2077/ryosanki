@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
+import { registerHooks } from 'node:module'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,8 +46,22 @@ writeFileSync(file, JSON.stringify({
   down: { baseUrl: `http://${nobody}/v1`, models: { x: { context: 1000 } } },
 }))
 chmodSync(file, 0o644)
+// Claude is played by the same scripted server, with org/big's price, so a turn can mix it with a provider's model.
+const real = import.meta.resolve('@anthropic-ai/claude-agent-sdk')
+registerHooks({
+  resolve: (name, ctx, next) => (name === '@anthropic-ai/claude-agent-sdk' && ctx.parentURL?.endsWith('/claude.ts') ? { url: 'fake:sdk', format: 'module', shortCircuit: true } : next(name, ctx)),
+  load: (url, ctx, next) => (url === 'fake:sdk' ? { source: `export * from '${real}'; export const query = q => globalThis.fakeClaude(q)`, format: 'module', shortCircuit: true } : next(url, ctx)),
+})
+;(globalThis as Json).fakeClaude = (q: Json) => {
+  const inner = chatQuery({ ...q, options: { ...q.options, model: 'mock/org/big' } })
+  const as = async function* () { for await (const m of inner) yield m.type === 'result' ? { ...m, modelUsage: { [q.options.model]: m.modelUsage['mock/org/big'] } } : m }
+  return Object.assign(as(), { getContextUsage: () => inner.getContextUsage() })
+}
 const { choicesOf, claudeTurn, fromConn, grep, inside, modelInfo, pickRelevant, summarize } = await import('./claude.ts')
-const { failure, loadProviders, parseArgs, tokensOf, WindowFull } = await import('./openai.ts')
+const { costOf } = await import('./context.ts')
+const { backgroundUse, tally } = await import('./stats.ts')
+const { openStore } = await import('./store.ts')
+const { chatQuery, failure, loadProviders, parseArgs, tokensOf, WindowFull } = await import('./openai.ts')
 
 const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
 const usage = (input: number, output: number, cached = 0) => `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: input, completion_tokens: output, prompt_tokens_details: { cached_tokens: cached } } })}\n\n`
@@ -62,7 +77,7 @@ async function turn(models: Models = {}, on: Partial<Events> = {}, abort = new A
   const log: Log = { text: '', thoughts: [], notices: [], asks: [], state: '' }
   const r = await claudeTurn('hello', dir, {
     activity: () => {}, thought: t => log.thoughts.push(t), text: t => (log.text += t), tool: () => {},
-    ask: async (name, detail) => (log.asks.push(`${name} ${detail}`), { ok: true }), approve: () => {}, choose: async qs => qs.map(() => undefined),
+    ask: async (name, detail) => (log.asks.push(`${name} ${detail}`), { ok: true }), approve: () => {}, choose: async qs => qs.map(() => undefined), background: () => {}, exit: () => {},
     memory: () => {}, state: t => (log.state = t), recall: async () => 'none', open: () => undefined, take: () => [], notice: t => log.notices.push(t), ...on,
   }, abort, images, { model: 'mock/org/big', effort: 'high', explorer: 'mock/plain', ...models })
   return { ...r, log }
@@ -96,7 +111,7 @@ test('a turn: reasoning, parallel tool calls in pieces, their results, the reply
   const { input, cached, output, start, steps, cost, models } = r.usage!
   assert.deepEqual({ input, cached, output, start, steps }, { input: 2200, cached: 400, output: 60, start: 1000, steps: 2 })
   assert.ok(Math.abs(cost! - (1800 * 1 + 400 * 0.1 + 60 * 10) / 1e6) < 1e-12)
-  assert.deepEqual(models, [{ role: 'main', model: 'mock/org/big', input: 2200, output: 60, cached: 400, written: 0 }])
+  assert.deepEqual(models, [{ role: 'main', model: 'mock/org/big', input: 2200, output: 60, cached: 400, written: 0, cost }])
 })
 
 test('servers that number every parallel call 0, leave out ids, usage or [DONE]', async () => {
@@ -243,6 +258,63 @@ test('explore, ops, summary and rerank run on a provider too', async () => {
   assert.equal((await summarize('t', 'mock/plain')).line, 'Did a thing')
   assert.deepEqual((await pickRelevant('q', ['a', 'b'], 'mock/plain')).picks, [1])
   assert.equal(asked.at(-1)!.body.tools, undefined)
+})
+
+// Saved as main.ts does it, and read back from the database.
+const CLAUDE = 'claude-opus-5-5'
+async function saved(models: Models, abort = new AbortController(), on: Partial<Events> = {}) {
+  const store = openStore(':memory:')
+  let id = 0
+  const background = backgroundUse((ms, open) => store.addModels(id, ms, costOf(ms), open))
+  const r = await turn(models, { background: background.note, ...on }, abort)
+  const t = { user: 'x', reply: r.reply, tools: r.tools, usage: { ...r.usage!, ms: 1, models: [...r.usage!.models!, ...background.models], open: background.open } }
+  store.saveTurn('a', '/p', t)
+  ;(id = (t as Json).id), (background.saved = true)
+  return { r, store, usage: () => store.usedTurns()[0].usage!, stats: () => tally(store.usedTurns()) }
+}
+const near = (a: number | undefined, b: number) => assert.ok(Math.abs(a! - b) < 1e-12, `${a} is not ${b}`)
+
+test('Claude with an unpriced provider helper, and the reverse: no total, the known calls keep their price, + in /stats', async () => {
+  for (const [model, explorer] of [[CLAUDE, 'mock/plain'], ['mock/plain', CLAUDE]]) {
+    script = [use('explore', { question: 'q' }), say('found'), say('done')]
+    const { r, usage, stats } = await saved({ model, explorer })
+    assert.equal(r.reply, 'done')
+    const u = usage()
+    assert.ok(!('cost' in u)) // not null, not 0
+    assert.deepEqual(u.models!.map(m => [m.role, m.model, 'cost' in m]), [['main', model, model === CLAUDE], ['explore', explorer, explorer === CLAUDE]])
+    const known = model === CLAUDE ? (200 * 1 + 20 * 10) / 1e6 : (100 * 1 + 10 * 10) / 1e6
+    near(u.models!.find(m => m.model === CLAUDE)!.cost, known)
+    near(stats().cost, known)
+    assert.deepEqual(stats().more, { tokens: false, time: false, cost: true })
+  }
+  // Both priced: a whole total, without +.
+  script = [use('explore', { question: 'q' }), say('found'), say('done')]
+  const { usage, stats } = await saved({ model: CLAUDE, explorer: 'mock/org/big' })
+  near(usage().cost, (300 * 1 + 30 * 10) / 1e6)
+  assert.equal(stats().more.cost, false)
+})
+
+test('an unpriced provider helper that ends after its turn takes the total away, not the known part; a cut-off turn has none', async () => {
+  let finish = () => {}
+  // The main model's next step and the helper's first one come in either order.
+  const either = (res: ServerResponse, body: Json) => (body.model === 'plain' ? void (finish = () => say('late')(res)) : say('done')(res))
+  script = [use('delegate', { helper: 'explore', task: 't', description: 'd' }), either, either]
+  const { usage, stats } = await saved({ model: CLAUDE, explorer: 'mock/plain' })
+  const known = usage().cost!
+  near(known, (200 * 1 + 20 * 10) / 1e6)
+  assert.equal(usage().open, 1)
+  finish()
+  for (let i = 0; i < 100 && usage().open; i++) await new Promise(ok => setTimeout(ok, 20))
+  assert.deepEqual([usage().open, 'cost' in usage(), usage().models!.map(m => [m.role, 'cost' in m])], [0, false, [['main', true], ['explore', false]]])
+  near(stats().cost, known)
+  assert.deepEqual(stats().more, { tokens: false, time: false, cost: true })
+
+  for (const model of [CLAUDE, 'mock/plain']) {
+    const abort = new AbortController()
+    script = [use('recall', { query: 'x' }), res => (res.writeHead(200), void res.write(chunk({ content: 'Never ending' })))]
+    const { usage, stats } = await saved({ model }, abort, { text: () => abort.abort() })
+    assert.deepEqual([usage().partial, usage().input, 'cost' in usage(), stats().cost, stats().more.cost], [true, 100, false, 0, true])
+  }
 })
 
 test("a helper's tools are loaded on demand when their schemas would fill the window", async () => {
