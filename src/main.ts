@@ -732,7 +732,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   process.off('exit', onExit)
