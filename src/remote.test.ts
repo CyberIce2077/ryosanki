@@ -165,10 +165,10 @@ test('look and test: a service that serves less than the maximum, and an error s
 })
 
 // The screen's logic with a scripted user: Enter on a row, then what the model list is left at.
-const press = async (key: string, what: 'toggle' | 'enter', on?: (ids: string[]) => boolean[]) => {
+const press = async (key: string, what: 'toggle' | 'enter', on?: (ids: string[]) => boolean[], menu = 0) => {
   const out: string[] = []
   await listProviders({
-    write: (t: string) => void out.push(t), working() {}, prefill() {}, choose: async () => [undefined], pickMode: async () => undefined, askForm: async () => undefined,
+    write: (t: string) => void out.push(t), working() {}, prefill() {}, choose: async () => [undefined], pickMode: async () => menu, askForm: async () => undefined,
     pickToggles: async (_: string, rows: { label: string }[]) => ({ entered: true, on: on!(rows.map(r => r.label)) }),
     pickMcp: async (_: Json, act: Json) => (out.push(JSON.stringify(await act(key, what))), true),
   } as Json)
@@ -183,6 +183,8 @@ test('/providers: only the row you chose changes, only models that answered are 
   assert.deepEqual(saved, { work, home: { baseUrl: baseUrl + '/', key: 'sk-home', models: { a: { context: 8000 } } } }) // on again, its own context kept
   assert.match(out, /broken answered with an error \(500\)/)
   assert.ok(!/sk-(work|home)/.test(out))
+  await press('home', 'enter', undefined, 1) // 削除 REMOVE
+  assert.deepEqual(JSON.parse(readFileSync(PROVIDERS, 'utf8')), { work })
   await press('work', 'toggle')
   assert.equal(JSON.parse(readFileSync(PROVIDERS, 'utf8')).work.off, true)
 })
