@@ -98,7 +98,7 @@ ryosanki                  # new session in this folder
 ryosanki --resume [id]    # resume a session (the short id from the header works); no id opens a picker
 ```
 
-A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/skills`, `/mcp`, `/permissions`, `/settings`, `/computer`, `/stats`, `/exit`.
+A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/providers`, `/skills`, `/mcp`, `/permissions`, `/settings`, `/computer`, `/stats`, `/exit`.
 
 ### How a message works
 
@@ -114,7 +114,33 @@ While the model works, each step shows in the conversation: the live one with a 
 
 ### Other providers
 
-Any service or local server with an OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM…) can do every job in `/model`, next to Claude or without it. Put it in `~/.ryosanki/providers.json`:
+Any service or local server with an OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM…) can do every job in `/model`, next to Claude or without it. `/providers` adds them, tests them and turns them on or off.
+
+**Local AI in 3 steps**
+
+1. Start a server with a model that can call tools:
+   - **Ollama**: `ollama pull <model>`. Its default context is small, so start it with more: `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`.
+   - **LM Studio**: load the model with a larger context length, then start the server in the Developer tab.
+   - **llama.cpp**: `llama-server -m model.gguf -c 65536 -ngl 99 --jinja` (`--jinja` is needed for tools).
+2. `/providers`: it's listed under FOUND ON THIS COMPUTER. Press Enter on it, choose the models, Enter again. Each one gives a short answer before it's saved, and its context is read from the server.
+3. `/model`: choose which jobs it does. The main model and each helper can come from different providers.
+
+**A GPU computer over ssh**
+
+`/providers` → `+ ADD PROVIDER` → ANOTHER COMPUTER asks for four things and tries them:
+
+| | |
+|---|---|
+| SSH | a name from `~/.ssh/config` or `user@host` that signs in with a key, without a password prompt |
+| PORT | the AI server's port there; the usual ones are found |
+| START | optional: the command that starts the server when it doesn't answer, best a service that keeps running, e.g. `systemctl --user start llama-server` |
+| WAKE | optional: the network card's address, to switch the computer on (Wake-on-LAN, same local network) |
+
+From then on Ryosanki connects by itself when a message needs a model there: it switches the computer on, opens the tunnel and starts the server if needed. The tunnel closes when Ryosanki exits; the server and the computer stay as they are. The server can stay on `127.0.0.1` there: nothing is opened to the network. The start command is only ever read from your own `~/.ryosanki`, never from a project.
+
+Not sure which model fits or how to install a server? Ask: "Help me use my Linux box with a 24GB GPU as a provider". The main model looks at the computer, suggests a model and asks before it changes anything.
+
+**The file** behind the screen is `~/.ryosanki/providers.json`:
 
 ```json
 {
@@ -126,6 +152,10 @@ Any service or local server with an OpenAI-compatible Chat Completions API (Open
   "local": {
     "baseUrl": "http://localhost:11434/v1",
     "models": { "my-model": { "context": 32768, "price": { "input": 0, "output": 0 } } }
+  },
+  "gpubox": {
+    "ssh": { "host": "gpubox", "port": 8080, "start": "systemctl --user start llama-server" },
+    "models": { "my-big-model": { "context": 131072 } }
   }
 }
 ```
