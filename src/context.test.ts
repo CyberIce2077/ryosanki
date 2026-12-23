@@ -26,6 +26,10 @@ test('assemble sends memory, state and only the last turns, capped', () => {
   assert.equal(prompt.split('lines elided').length, 2)
   const long = assemble('', '', [{ id: 7, user: 'q', tools: [{ name: 'bash', input: 'x'.repeat(900), output: '' }], reply: 'a' }]).prompt
   assert.ok(long.includes(`[bash ${'x'.repeat(499)}… (open turn 7)]`))
+  // a file it read: only the handle; a short result (an error, a small file) whole
+  const file = Array.from({ length: 30 }, (_, i) => `${i + 1}\tx`).join('\n')
+  const read = assemble('', '', [{ user: 'q', tools: [{ name: 'read', input: 'a.ts', output: file, id: 3 }, { name: 'read', input: 'b.ts', output: 'Error: ENOENT', id: 4 }], reply: 'a' }]).parts.turns
+  assert.equal(read, 'user: q\n[read a.ts]\n[… 30 lines elided; open output 3 …]\n[read b.ts]\nError: ENOENT\nassistant: a')
   assert.ok(tokens(prompt) < historyTokens(turns) / 10)
   assert.equal(historyTokens([{ user: 'q', tools, reply: 'a', tokens: 7 }, { user: 'q', tools: [], reply: 'a' }]), 7 + tokens('user: q\nassistant: a'))
 })

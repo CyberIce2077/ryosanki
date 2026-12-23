@@ -224,13 +224,13 @@ export function grep(cwd: string, pattern: string, path = '.') {
   return hits.length ? hits.join('\n') + (more ? `\n[${more} more matches; narrow the pattern or the path]` : '') : 'no matches'
 }
 
-// Lines offset+1 … offset+limit with numbers, like cat -n; a directory lists its entries.
+// Lines offset+1 … offset+limit with numbers, not padded (the padding was a token a line, 5% of a read); a directory lists its entries.
 export function readView(full: string, offset = 0, limit = READ_LINES) {
   if (statSync(full).isDirectory())
     return readdirSync(full, { withFileTypes: true }).map(e => e.name + (e.isDirectory() ? '/' : '')).sort().join('\n')
   const lines = readFileSync(full, 'utf8').split('\n')
   if (lines.length > 1 && lines.at(-1) === '') lines.pop() // the file's final newline isn't a line
-  return page(lines.map((l, i) => `${String(i + 1).padStart(6)}\t${l}`), offset, limit, 'read again')
+  return page(lines.map((l, i) => `${i + 1}\t${l}`), offset, limit, 'read again')
 }
 
 // An image file the model looks at (2026-12-17, the user picked "A": read returns images): the types the API takes.
