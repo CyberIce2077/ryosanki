@@ -73,9 +73,10 @@ npm link              # puts `ryosanki` on your PATH; runs the TypeScript direct
 Ryosanki talks to Claude through the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
 
 - **An API key (recommended).** Start `ryosanki`, open `/settings` → `AUTH` → `鍵 API KEY`, and paste a key from [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys) (shown as dots). Ryosanki checks it with Claude and saves it in `~/.ryosanki/credentials.json`, readable only by you, and gives it only to the SDK (not to the commands and MCP servers the model runs). Or set `ANTHROPIC_API_KEY`, which wins over the saved login.
+- **Another provider.** Models from OpenAI, OpenRouter or a local server work without any Claude login: see [Other providers](#other-providers).
 - **Your Claude subscription.** `契約 CLAUDE SUBSCRIPTION` uses the Claude Code login on the same computer, for personal use ([Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) don't allow offering a claude.ai login in other products).
 
-With neither, the first message says so and how to fix it.
+With none of them, the first message says so and how to fix it.
 
 ## Use
 
@@ -97,6 +98,30 @@ While the model works, each step shows in the conversation: the live one with a 
 `/model` picks the model and effort for each job: MAIN (Opus 5.5 at medium effort by default, like Claude Code, or Sonnet) does the work; helper models (Haiku by default) explore the code, do the side work (`ops`), write the one-line turn summaries and pick the relevant past turns. A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
 
 `/stats` adds up the tokens by model and by job for this session, this project and everything, with the share that came from the cache, the time, and the API price last. A `+` means part of a number wasn't saved, so it's at least that.
+
+### Other providers
+
+Any service or local server with an OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM…) can do every job in `/model`, next to Claude or without it. Put it in `~/.ryosanki/providers.json`:
+
+```json
+{
+  "openrouter": {
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "keyEnv": "OPENROUTER_API_KEY",
+    "models": { "vendor/model-name": { "context": 200000, "images": true } }
+  },
+  "local": {
+    "baseUrl": "http://localhost:11434/v1",
+    "models": { "my-model": { "context": 32768, "price": { "input": 0, "output": 0 } } }
+  }
+}
+```
+
+- `key` is the API key itself, `keyEnv` the name of an environment variable that holds it; a local server needs neither. The key is sent only to that `baseUrl`. The file is kept readable only by you, and the variable is hidden from the commands and MCP servers the model runs.
+- `context` (required) is the model's window in tokens, as the server really runs it (Ollama's default is small: raise `num_ctx` there); the handover to a fresh turn depends on it.
+- Optional: `effort: true` if the model takes `reasoning_effort`, `images: true` if it sees images, `tools: false` if it can't call tools (it can then only talk), `price` in USD per million tokens (`input`, `output`, `cached`; without `cached`, cached tokens count as input). Without a price, no cost is saved unless the API reports one.
+
+The models then show up in `/model`; `/model openrouter/vendor/model-name` picks the main one directly. Helpers you never chose a model for go with it; once you have saved the picker, each job keeps the model shown there, so change the ones on Haiku too if you have no Claude login. Changes to the file count from the next message.
 
 ### Long work
 
@@ -144,12 +169,11 @@ npm i -g ryosanki@latest
 
 ```sh
 npm rm -g ryosanki
-rm -rf ~/.ryosanki        # optional: your sessions, memory, saved key, MCP config and the search model
+rm -rf ~/.ryosanki        # optional: your sessions, memory, saved keys, MCP config and the search model
 ```
 
 ## Next
 
-- Another model provider next to Claude
 - A real long task (days, 100+ messages) measured end to end
 
 ## License
