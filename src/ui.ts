@@ -399,9 +399,9 @@ export const kn = (n: number) => (n < 1000 ? `${n}` : n < 999_950 ? `${(n / 1000
 // share of those tokens read from the cache), TIME last. STEPS was dropped from the line (asked); it and the rest
 // (per model and job, written, the sizes meter) stay saved in ryosanki.db for /stats. TIME only on turns saved since then.
 const secs = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m ${String(Math.round(ms / 1000) % 60).padStart(2, '0')}s`)
-// The turn as it ran: its one-line summary (a helper call after the reply) isn't on the line, so a resumed line reads as
+// The turn as it ran: its one-line summary and its background helpers (added after the reply) aren't on the line, so a resumed line reads as
 // it did live; it stays saved for /stats.
-export const lineTokens = (u: NonNullable<Turn['usage']>) => turnTokens({ ...u, ...(u.models && { models: u.models.filter(m => m.role !== 'summary') }) })
+export const lineTokens = (u: NonNullable<Turn['usage']>) => turnTokens({ ...u, ...(u.models && { models: u.models.filter(m => m.role !== 'summary' && !m.background) }) })
 export const stats = (t: Turn) => {
   if (!t.usage) return ''
   const n = lineTokens(t.usage)

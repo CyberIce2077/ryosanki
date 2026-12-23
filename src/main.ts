@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { styleText } from 'node:util'
 import { HOME, moveOld } from './home.ts'
 import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
-import { assemble, calibrate, cap, historyTokens, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
+import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
 import { isProviderModel, loadProviders } from './openai.ts'
 import { download, embed, hasModel, MODEL } from './embed.ts'
 import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
@@ -21,7 +21,7 @@ import { ago, pickSession, titleCard } from './picker.ts'
 import { check as macCheck } from './mac.ts'
 import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
-import { statsRows, tally } from './stats.ts'
+import { backgroundUse, statsRows, tally } from './stats.ts'
 import { GATE, hitLine, openStore } from './store.ts'
 import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
@@ -511,7 +511,7 @@ async function changeLogin() {
 }
 // /stats: tokens first, by model and by job, for this session, this project and everything; the price last. It opens in the
 // input box's place, so it can be looked at while the main model works; this session's line stays in the conversation.
-const modelName = (model: string) => Object.values(MODELS).find(m => m.id === model)?.label ?? model
+const modelName = (model: string) => (isProviderModel(model) ? modelInfo(model).label : (Object.values(MODELS).find(m => m.id === model)?.label ?? model))
 async function showStats() {
   const turns = store.usedTurns()
   let drawn = { w: 0, rows: [] as string[] } // the screen redraws 10 times a second while the main model works
@@ -685,6 +685,18 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   showStatus()
   row({ kanji: '検索', text: related.length ? `HISTORY  ${related.length} HIT${related.length > 1 ? 'S' : ''}  TOKENS:${recalled}` : 'HISTORY  NONE', ms: Date.now() - searched, pre: true })
   const sent = message(memory, state, turns, line, related, jobsNote())
+  let savedId = 0
+  const background = backgroundUse((models, open) => store.addModels(savedId, models, costOf(models), open))
+  // The turn's usage as saved: with the history search and the background helpers that ended; no cost unless every call's is known.
+  const used = ({ added, ...u }: Usage) => ({ ...u, cost: known((u.cost ?? NaN) + rerankCost + costOf(background.models)), models: [...reranked, ...(u.models ?? []), ...background.models], ms: Date.now() - searched })
+  // Ryosanki exits in the middle of the turn: the message is saved with what it used so far (claude.ts reports it first).
+  let cut: Usage | undefined
+  const onExit = () => {
+    const usage = cut && { ...used(cut), partial: true, open: background.open }
+    if (!usage?.models.length) return
+    store.saveTurn(id, project, { user: line, tools: [], reply: '(Ryosanki exited: the turn stopped here.)', steps, usage }, branch)
+  }
+  process.on('exit', onExit)
   const r = await claudeTurn(
     sent,
     project,
@@ -710,6 +722,8 @@ async function handle(line: string, images: Image[] = [], auto = false) {
           afterRow = false
           return { text: m.full, images: m.images }
         }),
+      background: background.note,
+      exit: u => void (cut = u),
       notice: text => out(`${own()}${orangeDim('引継')} ${telemetry([[text.split('  ')[0], text.split('  ').slice(1).join('  ')]])}  ${dim('asked the main model to save its progress')}\n`),
     },
     abort,
@@ -717,6 +731,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
+  process.off('exit', onExit)
   // F-B: what's wrong in red, how to fix it (after the first ' · ') dim.
   if (r.error) out(`${own()}${alert(' 警告 ')} ${red(r.error.split(' · ')[0])}${r.error.includes(' · ') ? dim(r.error.slice(r.error.indexOf(' · '))) : ''}\n`)
   // Every turn is saved, a cut-off or failed one too (Esc, an error, not signed in: its message, what it did, the calls
@@ -728,8 +743,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     else fixed = Math.max(0, r.usage.start - tokens(sent))
   }
   // What the turn added: the message, then every step's replies, tool calls and results (real, from the backend).
-  const cost = (r.usage?.cost ?? NaN) + rerankCost // not known for every model used: none saved
-  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: Number.isFinite(cost) ? cost : undefined, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
+  const usage = r.usage && { ...used(r.usage), ...(r.tools.some(t => t.name === 'delegate') && { open: background.open }) }
   // A cut-off turn says so in the saved reply (2026-12-14: an interrupted turn was saved as "I'll open Teams…" and read
   // as done by the next turns and by history search).
   const go = !!r.handover && setting('auto.continue') && handovers < MAX_HANDOVERS
@@ -741,6 +755,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   turns.push(turn)
   turn.meter = meter()
   store.saveTurn(id, project, turn, branch)
+  ;(savedId = turn.id!), (background.saved = true)
   if (turns.length === 1) ui.header(header()) // saved: the session id can be resumed now
   void index().then(summarizeTurns)
   ui.write(`${own()}${stats(turn)}`)

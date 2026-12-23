@@ -39,8 +39,14 @@ export const during = (steps: Step[] = []) => steps.flatMap(s => (s.said ? [`use
 // written, thinking and cost are missing on turns from before 2026-12-13.
 // models (2026-12-14, for /stats): every model the turn used, by its job (main, explore, ops, rerank, summary); input
 // counts everything read (cached and written included). ms: the turn's wall time, history search included.
-export type ModelTokens = { role: string; model: string; input: number; output: number; cached: number; written: number }
-export type Usage = { input: number; cached: number; written?: number; output: number; thinking?: number; steps: number; start: number; cost?: number; helper?: { input: number; output: number; cost: number }; models?: ModelTokens[]; ms?: number; partial?: boolean } // partial: a cut-off turn, counted from its steps
+// cost: its API price, where the backend gives one. partial: cut off before its final numbers, counted from its finished
+// steps. background: a delegated helper's, added to the turn that started it when the helper ended.
+export type ModelTokens = { role: string; model: string; input: number; output: number; cached: number; written: number; cost?: number; partial?: boolean; background?: boolean }
+// A cost not known (a model without a price, a call cut off) is NaN in sums, and so is every sum with it; saved, it's left
+// out (JSON would make it null).
+export const costOf = (models: ModelTokens[]) => models.reduce((n, m) => n + (m.cost ?? NaN), 0)
+export const known = (cost: number) => (Number.isFinite(cost) ? cost : undefined)
+export type Usage = { input: number; cached: number; written?: number; output: number; thinking?: number; steps: number; start: number; cost?: number; helper?: { input: number; output: number; cost: number }; models?: ModelTokens[]; ms?: number; partial?: boolean; open?: number } // partial: a cut-off turn, counted from its steps; open: background helpers it started whose tokens aren't in models yet
 // What the turn used, split as shown under each reply (2026-12-14, the user picked MAIN + HELPERS): main = the main
 // model's query (its own model and the SDK's small call), helpers = explore, ops, rerank, summary; cached = the share
 // of all of it read from the cache. Turns from before the per-model record: main + the helpers' total.
