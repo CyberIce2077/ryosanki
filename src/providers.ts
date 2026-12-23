@@ -91,14 +91,7 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
       : { label: m.id, value: '—', detail: 'not a chat model' }), list.map(m => (Object.keys(old).length ? m.id in old : m.id === first)))
     if (!r?.entered) return
     const on = list.filter((m, i) => m.chat && r.on[i])
-    if (!on.length) {
-      if (!have[name]) return
-      const [a] = await ui.choose([{ from: 'RYOSANKI', header: 'REMOVE', question: `No model is on. Remove ${name}?`, options: [{ label: 'KEEP', description: 'nothing changes' }, { label: 'REMOVE', description: `takes it out of ${FILE}` }] }])
-      if (a?.picked[0] !== 'REMOVE') return
-      saveProvider(name, undefined)
-      hangUp(name)
-      return decided([['PROVIDER', name.toUpperCase()]], 'removed')
-    }
+    if (!on.length) throw new Error('no model chosen: nothing changed')
     const models: Provider['models'] = {}
     const failed: string[] = []
     for (const [i, m] of on.entries()) {
@@ -237,6 +230,16 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
         saveProvider(key, off ? rest : { ...rest, off: true })
         if (!off) hangUp(key)
       } else if (p) {
+        const i = await ui.pickMode(title(key.toUpperCase()), [
+          { label: '機体 MODELS', detail: 'choose which of its models are in /model' },
+          { label: '削除 REMOVE', detail: `take it out of ${FILE}${p.key ? ', its key too' : ''}` },
+        ], -1)
+        if (i === 1) {
+          saveProvider(key, undefined)
+          hangUp(key)
+          decided([['PROVIDER', key.toUpperCase()]], 'removed')
+        }
+        if (i !== 0) return rows()
         ui.working(p.ssh ? `connecting to ${p.ssh.host}…` : `asking ${where(p)}…`)
         const base = p.ssh ? await wait(reach(key, p.ssh, { again: true, check: true })) : p.baseUrl!.replace(/\/+$/, '')
         const { models: _, off: __, ...to } = p

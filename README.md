@@ -155,7 +155,7 @@ Any service or local server with an OpenAI-compatible Chat Completions API (Open
    - **Ollama**: `ollama pull <model>`. Its default context is small, so start it with more: `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`.
    - **LM Studio**: load the model with a larger context length, then start the server in the Developer tab.
    - **llama.cpp**: `llama-server -m model.gguf -c 65536 -ngl 99 --jinja` (`--jinja` is needed for tools).
-2. `/providers`: it's listed under FOUND ON THIS COMPUTER. Press Enter on it, choose the models, Enter again. Each one gives a short answer before it's saved, and its context is read from the server.
+2. `/providers`: it's listed under FOUND ON THIS COMPUTER. Press Enter on it, choose the models, Enter again. Each one gives a short answer before it's saved, and its context is read from the server. Later, Space turns a provider on or off, and Enter on it changes its models or removes it.
 3. `/model`: choose which jobs it does. The main model and each helper can come from different providers.
 
 **A GPU computer over ssh**
