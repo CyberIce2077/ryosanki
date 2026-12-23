@@ -328,6 +328,14 @@ test("a helper's tools are loaded on demand when their schemas would fill the wi
   assert.equal(results(3).at(-1), 'got it')
 })
 
+test('summaries ask for no thinking; a model whose API refuses that is asked again without, once', async () => {
+  script = [say('One'), fail(400, "Unsupported value: 'reasoning_effort' does not support 'none'"), say('Two'), say('Three')]
+  assert.equal((await summarize('t', 'mock/plain')).line, 'One')
+  assert.equal((await summarize('t', 'mock/org/big')).line, 'Two')
+  assert.equal((await summarize('t', 'mock/org/big')).line, 'Three')
+  assert.deepEqual(asked.map(a => a.body.reasoning_effort), ['none', 'none', undefined, undefined])
+})
+
 test('models without tools or images', async () => {
   const image = [{ media: 'image/png', data: 'AAAA' }] as unknown as Parameters<typeof claudeTurn>[4]
   script = [say('hi'), say('hi')]

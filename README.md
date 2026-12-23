@@ -136,6 +136,8 @@ Any service or local server with an OpenAI-compatible Chat Completions API (Open
 
 The models then show up in `/model`; `/model openrouter/vendor/model-name` picks the main one directly. Helpers you never chose a model for go with it; once you have saved the picker, each job keeps the model shown there, so change the ones on Haiku too if you have no Claude login. Changes to the file count from the next message.
 
+A local server that answers one request at a time makes the jobs wait for each other: a background helper or a summary holds up your next message. Summaries and history picks ask the model not to think, so they stay short. llama.cpp's router needs the model loaded first (`/models/load`, or start it with autoload).
+
 ### Long work
 
 Ryosanki never compacts. Near a turn's limits (step 90 of 100, or 75% of the context window) the model saves its progress to the task state and Ryosanki goes on in a fresh turn by itself, up to 5 in a row; a loop check stops a turn that runs the same tool with the same input and result 3 times in a row. Both are switches in `/settings`.
