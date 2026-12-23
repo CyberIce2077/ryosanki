@@ -4,7 +4,7 @@
 import { homedir } from 'node:os'
 import { styleText } from 'node:util'
 import { keyOf, loadProviders, PROVIDERS, saveProvider, until, type Provider } from './openai.ts'
-import { address, findLocal, hangUp, HOST, isUp, look, MAC, PORTS, reach, sshError, sshRun, test, type Server, type Ssh } from './remote.ts'
+import { address, type Found, findLocal, hangUp, HOST, isUp, look, MAC, PORTS, reach, SSH, sshError, sshRun, test, type Server, type Ssh } from './remote.ts'
 import { ADD, alert, clip, kn, mcpMark, orange, orangeDim, red, telemetry, type Field, type McpRow, type startUI } from './ui.ts'
 
 const FILE = PROVIDERS.replace(homedir(), '~')
@@ -30,6 +30,57 @@ export function nameFor(p: Pick<Provider, 'baseUrl' | 'ssh'>, kind: string, have
   return n === 1 ? name : `${name}-${n}`
 }
 
+// A model as it's saved: what it said about itself, and no price for one's own computer.
+const entry = (m: Partial<Found>, context: number, own: boolean) => ({ context, ...(m.tools === false && { tools: false }), ...(m.images && { images: true }), ...(own && { price: { input: 0, output: 0 } }) })
+
+// add_provider (2026-12-24, the user: "I thought … ryosanki will set it up for me"): the main model adds a server on this
+// computer or over ssh. ask: the 提訴 box with every value, in bypass too, because the start command is kept and run in
+// later sessions. Only then it connects, and only models that answer are saved. No keys: those the user types themselves.
+export type Adding = { port: number; ssh?: string; start?: string; wake?: string; models?: string[] }
+export async function addProvider(a: Adding, ask: (detail: string) => Promise<{ ok: boolean; why?: string }>, signal: AbortSignal) {
+  const { problem, providers: have } = loadProviders()
+  if (problem) throw new Error(problem)
+  if (!a.ssh && (a.start || a.wake)) throw new Error('start and wake are for a computer reached over ssh')
+  const parsed = a.ssh ? SSH.safeParse({ host: a.ssh, port: a.port, ...(a.start && { start: a.start }), ...(a.wake && { wake: a.wake }) }) : undefined
+  if (parsed && !parsed.success) throw new Error(`${parsed.error.issues[0].path.join(' ')}: ${parsed.error.issues[0].message}`)
+  const to: Omit<Provider, 'models'> = parsed ? { ssh: parsed.data } : { baseUrl: `http://localhost:${a.port}/v1` }
+  const d = await ask([
+    a.ssh ? `ssh ${a.ssh}, port ${a.port} there` : `this computer, port ${a.port}`,
+    ...(a.start ? [`START:  ${a.start}`, '        run there by itself, now and in later sessions, when the AI doesn’t answer'] : []),
+    ...(a.wake ? [`WAKE:   ${a.wake}  switches it on when a message needs it`] : []),
+    `MODELS: ${a.models?.join(', ') ?? 'all it has'}`, `tested first, then saved in ${FILE}`,
+  ].join('\n'))
+  if (!d.ok) throw new Error(d.why ? `the user declined and said: "${d.why}". Do what they said instead.` : 'the user declined. Nothing was saved; ask what they want instead.')
+  try {
+    const base = to.ssh ? await until(reach('+tool', to.ssh, { again: true }), signal) : to.baseUrl!
+    const server = await until(look(base), signal).catch(e => {
+      if (signal.aborted) throw e
+      throw new Error([401, 403].includes(e?.status) ? 'it wants a key: the user adds it in /providers, where they type the key themselves' : `nothing answers on port ${a.port}`)
+    })
+    const lost = a.models?.filter(id => !server.models.some(m => m.id === id)) ?? []
+    if (lost.length) throw new Error(`it has no ${lost.join(', ')}. It has: ${server.models.map(m => m.id).slice(0, MANY).join(', ')}`)
+    const name = nameFor(to, server.kind, have)
+    const old = have[name]?.models ?? {}
+    const [models, failed]: [Provider['models'], string[]] = [{}, []]
+    for (const m of server.models.filter(m => (a.models ? a.models.includes(m.id) : m.chat) && !(m.id in old))) {
+      try {
+        const context = await until(test(base, m, server.kind), signal)
+        if (context) models[m.id] = entry(m, context, true)
+        else failed.push(`${m.id} answered, but the server doesn't say its context: the user adds it in /providers, which asks`)
+      } catch (e) {
+        if (signal.aborted) throw e
+        failed.push((e as Error).message)
+      }
+    }
+    const all = { ...old, ...models }
+    if (!Object.keys(all).length) throw new Error(`nothing saved: ${failed.join('; ') || 'it has no chat models'}`)
+    saveProvider(name, { ...have[name], ...to, off: undefined, models: all })
+    return [`saved ${name}. In /model now:`, ...Object.keys(all).map(id => `- ${name}/${id}, context ${all[id].context}${all[id].context < SMALL ? ' (too small for real work: raise it in the server)' : ''}`), ...failed.map(f => `not saved: ${f}`)].join('\n')
+  } finally {
+    hangUp('+tool')
+  }
+}
+
 export async function listProviders(ui: ReturnType<typeof startUI>) {
   const problem = loadProviders().problem
   if (problem) return ui.write(`${alert(' 警告 ')} ${red(problem)}\n\n`)
@@ -41,7 +92,7 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
   const decided = (pairs: [string, string | number][], note: string) => ui.write(`${orangeDim('決定')} ${telemetry(pairs)}  ${styleText('dim', note)}\n\n`)
 
   // 協議: the main model takes over, with the local-ai skill.
-  const talk = () => ui.prefill('Help me use my own computer’s AI as a provider: ')
+  const talk = () => ui.prefill('Set up an AI provider for me on: ')
 
   async function rows(): Promise<McpRow[]> {
     const have = loadProviders().providers
@@ -110,7 +161,7 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
         context = said ? Math.round(+said[1] * (said[2] ? 1000 : 1)) : undefined
         if (!context) { failed.push(`${m.id}: no context given`); continue }
       }
-      models[m.id] = { context, ...(m.tools === false && { tools: false }), ...('images' in m && m.images && { images: true }), ...((to.ssh || isLocal(base)) && { price: { input: 0, output: 0 } }) }
+      models[m.id] = entry(m, context, !!to.ssh || isLocal(base))
     }
     const n = Object.keys(models).length
     if (n) {
@@ -217,7 +268,7 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
           { label: 'THIS COMPUTER', detail: 'Ollama, LM Studio, llama.cpp, vLLM… on a port of its own' },
           { label: 'ANOTHER COMPUTER', detail: 'over ssh: Ryosanki connects, starts it and can switch it on' },
           { label: 'WEB ADDRESS', detail: 'OpenAI, OpenRouter or any OpenAI-compatible API, with its key' },
-          { label: 'HELP ME SET ONE UP', detail: 'the main model looks at the computer and goes through it with you' },
+          { label: 'SET IT UP FOR ME', detail: 'say which computer; the main model does the rest, asking before each change' },
         ], -1)
         if (i === 3) talk()
         else if (i === 1) await overSsh()

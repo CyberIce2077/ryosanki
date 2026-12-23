@@ -171,7 +171,7 @@ Any service or local server with an OpenAI-compatible Chat Completions API (Open
 
 From then on Ryosanki connects by itself when a message needs a model there: it switches the computer on, opens the tunnel and starts the server if needed. The tunnel closes when Ryosanki exits; the server and the computer stay as they are. The server can stay on `127.0.0.1` there: nothing is opened to the network. The start command is only ever read from your own `~/.ryosanki`, never from a project.
 
-Not sure which model fits or how to install a server? Ask: "Help me use my Linux box with a 24GB GPU as a provider". The main model looks at the computer, suggests a model and asks before it changes anything.
+Or have it done for you: ask "Set up an AI provider for me on my Linux box with a 24GB GPU". The main model looks at the computer, suggests a model if there is none, installs what's missing and adds the provider. It asks before each change, and shows the provider's values, with the start command, before it saves them.
 
 **The file** behind the screen is `~/.ryosanki/providers.json`:
 

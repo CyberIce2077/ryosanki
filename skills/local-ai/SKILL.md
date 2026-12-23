@@ -5,7 +5,7 @@ agents: main
 ---
 # Setting up the user's own AI as a provider
 
-You look and set up the server with bash; the user adds it in `/providers`, which tests it. Never write `~/.ryosanki/providers.json` yourself. Say what each command that changes something does before you run it, one step at a time, and wait for the user's yes before installing, downloading (say how many GB), or changing a service.
+The user wants this done for them, not explained: look and set up the server with bash, then add it yourself with `add_provider`. Never write `~/.ryosanki/providers.json` directly. Say what each command that changes something does before you run it, one step at a time, and wait for the user's yes before installing, downloading (say how many GB), or changing a service.
 
 ## 1. Look first (reading only)
 
@@ -38,15 +38,16 @@ It listens on 127.0.0.1 only. Never open it to the network: ssh carries it.
 - Look at the GPU memory once it's loaded; if it's nearly full, make the context smaller.
 - Read the context it really runs with (`/props` for llama.cpp, `ollama ps` for Ollama).
 
-## 5. Hand over
+## 5. Add it
 
-Tell the user to open `/providers`:
+Call `add_provider`; don't send the user to a form. It shows them every value to approve, connects, tests each model and saves the ones that answer.
 
-- This computer: the server is listed under FOUND ON THIS COMPUTER; Enter on it.
-- Another one: + ADD PROVIDER → ANOTHER COMPUTER, and give the four values:
-  - SSH: the name that worked in step 1
-  - PORT: the server's
-  - START (optional): the command that starts it without a password, e.g. `systemctl --user start llama-server`, or `sudo -n systemctl start llama-server` if sudo needs none for it
-  - WAKE (optional): the network card's address, only if Wake-on-LAN is on (`sudo ethtool <card> | grep Wake-on` shows `g`) and this computer is on the same local network
+- `ssh`: the name that worked in step 1; leave it out for this computer
+- `port`: the server's
+- `models`: leave it out for all of them, unless the user named some
+- `start`: the command that starts the server without a password, e.g. `systemctl --user start llama-server`, or `sudo -n systemctl start llama-server` if `sudo -n true` works there. Find it out; leave it out if there's no service.
+- `wake`: the network card's address, only if Wake-on-LAN is on (`sudo -n ethtool <card> | grep Wake-on` shows `g`) and this computer is on the same local network
 
-Then `/model` chooses which jobs it does. A good first try: the helpers on their own model, the main model as it is.
+If it wants an API key, or you don't have `add_provider`: the user adds it in `/providers` → + ADD PROVIDER, and you give them the values.
+
+Then say in a line or two what was added, and that `/model` chooses which jobs it does (that choice is theirs). A good first try: the helpers on their own model, the main model as it is.

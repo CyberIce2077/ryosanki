@@ -10,7 +10,7 @@ const home = (process.env.HOME = mkdtempSync(join(tmpdir(), 'ryosanki-remote-'))
 mkdirSync(join(home, '.ryosanki'))
 const { address, answers, hangUp, HOST, isUp, look, magicPacket, onConnect, reach, SSH, sshRun, test: tryModel, tunnelled, waits } = await import('./remote.ts')
 const { chatQuery, loadProviders, PROVIDERS, saveProvider, until } = await import('./openai.ts')
-const { listProviders, nameFor } = await import('./providers.ts')
+const { addProvider, listProviders, nameFor } = await import('./providers.ts')
 
 // ssh's part, played by a script: -L forwards for real, a command runs here, and files say what's wrong with "the computer".
 const at = (name: string) => join(home, name)
@@ -192,6 +192,30 @@ test('/providers: only the row you chose changes, only models that answered are 
 test('tunnelled: only a port that ssh itself listens on', async () => {
   assert.equal(await tunnelled(await serve({})), false)
   assert.equal(await tunnelled(await free()), false)
+})
+
+test('add_provider: nothing runs before the yes, every value is shown, only a model that answered is saved', async () => {
+  const mine = { baseUrl: 'https://x.com/v1', key: 'sk-1', models: { a: { context: 1000 } } }
+  const file = () => JSON.parse(readFileSync(PROVIDERS, 'utf8'))
+  writeFileSync(PROVIDERS, JSON.stringify({ mine }))
+  const port = await serve({ '/v1/models': { data: [{ id: 'good', max_model_len: 50000 }, { id: 'bad', max_model_len: 50000 }, { id: 'my-embed' }] }, '/v1/chat/completions': (b: Json) => (b.model === 'good' ? { choices: [{}] } : { status: 500 }) })
+  const { signal } = new AbortController()
+  let shown = ''
+  const yes = async (d: string) => ((shown = d), { ok: true })
+  const box = { ssh: 'gpubox', port, start: 'systemctl start ai', wake: '02:00:00:00:00:01' }
+  await assert.rejects(addProvider(box, async () => ({ ok: false, why: 'other port' }), signal), /declined and said: "other port"/)
+  assert.ok(!existsSync(at('log'))) // no ssh yet
+  assert.match(await addProvider(box, yes, signal), /gpubox\/good, context 50000\nnot saved: bad answered with an error/)
+  for (const x of ['gpubox', String(port), 'systemctl start ai', '02:00:00:00:00:01']) assert.ok(shown.includes(x), x)
+  assert.deepEqual(file(), { mine, gpubox: { ssh: { host: 'gpubox', port, start: box.start, wake: box.wake }, models: { good: { context: 50000, price: { input: 0, output: 0 } } } } })
+  assert.ok(!isUp('+tool'))
+  shown = ''
+  await assert.rejects(addProvider({ port, ssh: '-oProxyCommand=x' }, yes, signal), /host/)
+  await assert.rejects(addProvider({ port, start: 'x' }, yes, signal), /over ssh/)
+  assert.equal(shown, '') // bad values never reach the user
+  await assert.rejects(addProvider({ port, models: ['none'] }, yes, signal), /it has no none\. It has: good, bad/)
+  await assert.rejects(addProvider({ port, models: ['bad'] }, yes, signal), /nothing saved: bad answered/)
+  assert.deepEqual(Object.keys(file()), ['mine', 'gpubox'])
 })
 
 test('address and names', () => {
