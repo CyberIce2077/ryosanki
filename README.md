@@ -84,7 +84,7 @@ ryosanki                  # new session in this folder
 ryosanki --resume [id]    # resume a session (the short id from the header works); no id opens a picker
 ```
 
-A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/skills`, `/mcp`, `/permissions`, `/settings`, `/computer`, `/exit`.
+A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/skills`, `/mcp`, `/permissions`, `/settings`, `/computer`, `/stats`, `/exit`.
 
 ### How a message works
 
@@ -95,6 +95,8 @@ While the model works, each step shows in the conversation: the live one with a 
 ### The main model and its helpers
 
 `/model` picks the model and effort for each job: MAIN (Opus 5.5 at medium effort by default, like Claude Code, or Sonnet) does the work; helper models (Haiku by default) explore the code, do the side work (`ops`), write the one-line turn summaries and pick the relevant past turns. A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
+
+`/stats` adds up the tokens by model and by job for this session, this project and everything, with the share that came from the cache, the time, and the API price last. A `+` means part of a number wasn't saved, so it's at least that.
 
 ### Long work
 
@@ -147,7 +149,6 @@ rm -rf ~/.ryosanki        # optional: your sessions, memory, saved key, MCP conf
 
 ## Next
 
-- `/stats`: tokens per turn, per model and job, over a session
 - Another model provider next to Claude
 - A real long task (days, 100+ messages) measured end to end
 
