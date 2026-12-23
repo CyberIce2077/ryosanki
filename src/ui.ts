@@ -384,7 +384,7 @@ export function lineMove(text: string, cursor: number, dir: -1 | 1) {
 // Steps while the main model works (design C+B 1, 2026-12-12): each thinking block and each tool run is a step,
 // numbered in formal numerals (第壱段 = step 1). The live step is a block at the end of the conversation (a
 // blue spinner, the step in kanji + English, its thinking under it); a finished step becomes one dim row.
-const TOOL_KANJI: Record<string, string> = { read: '解析', grep: '探索', explore: '探査', ops: '作戦', skill: '技能', recall: '検索', history: '検索', open: '参照', write: '書込', edit: '書込', bash: '実行', job: '監視', update_state: '記録', update_memory: '記録', ask: '質問' }
+const TOOL_KANJI: Record<string, string> = { read: '解析', grep: '探索', explore: '探査', ops: '作戦', skill: '技能', save_skill: '技能', recall: '検索', history: '検索', open: '参照', write: '書込', edit: '書込', bash: '実行', job: '監視', update_state: '記録', update_memory: '記録', ask: '質問' }
 export const kanjiFor = (tool: string) => TOOL_KANJI[tool] ?? '実行'
 // The computer tool's steps (R-A): 観測 looking (APPS, LIST, WAIT), 撮影 a screenshot, 操作 acting.
 export const computerKanji = (line: string) => (/^(APPS|LIST|WAIT)\b/.test(line) ? '観測' : /^SCREENSHOT\b/.test(line) ? '撮影' : '操作')

@@ -337,9 +337,9 @@ const BYPASS_ALL = 'permissions.bypass.all'
 let bypassSession = false // 全承認 BYPASS · THIS SESSION: not saved, ends when Ryosanki exits
 const bypassMode = () => (store.getSetting(BYPASS_ALL) === 'on' ? 'EVERYWHERE' : store.getSetting(BYPASS_HERE) === 'on' ? 'THIS PROJECT' : bypassSession ? 'THIS SESSION' : '')
 const showBypass = () => ui.danger(bypassMode())
-// The 提訴 request, or in bypass an approval without asking that still leaves its 決議 line.
-const ask = (name: string, detail: string, always?: string, from?: string) =>
-  bypassMode()
+// The 提訴 request, or in bypass an approval without asking that still leaves its 決議 line. must: asks in bypass too.
+const ask = (name: string, detail: string, always?: string, from?: string, must?: boolean) =>
+  bypassMode() && !must
     ? (ui.write(`${orangeDim('決議')} ${alert(' 全承認 ')} auto-approved  ${dim(clip(`${name.toUpperCase()} ${detail.split('\n')[0]}`, 70))}${from ? dim(` · ${from}`) : ''}\n`), Promise.resolve({ ok: true }))
     : ui.ask(name, detail, always, from)
 const MODES = ['normal', 'session', 'project', 'all'] as const
@@ -466,6 +466,7 @@ const MAX_HANDOVERS = 5 // auto continue's turns in a row (see handle)
 const SETTINGS = [
   { key: 'auto.continue', label: 'AUTO CONTINUE', detail: `at the step or context limit, save the task and go on in a new turn (${MAX_HANDOVERS} in a row at most)` },
   { key: 'loop.check', label: 'LOOP CHECK', detail: 'stop a turn that runs the same tool with the same input and result 3 times in a row' },
+  { key: 'skills.write', label: 'WRITE SKILLS', detail: 'the main model may save a procedure it worked out as a skill; asks you first, in bypass too' },
 ]
 const setting = (key: string) => store.getSetting(key) !== 'off'
 const settingsLine = () => telemetry(SETTINGS.map(x => [x.label, setting(x.key) ? 'ON' : 'OFF'] as [string, string]))
@@ -728,7 +729,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   process.off('exit', onExit)

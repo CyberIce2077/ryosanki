@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { approvedSkill, bashPattern, forAgent, loadSkills, matches, parseSkill } from './skills.ts'
+import { approvedSkill, bashPattern, draftSkill, forAgent, hardWon, HARD_WON, inSkills, loadSkills, matches, MAX_SKILLS, namesSkills, parseSkill, saveDraft } from './skills.ts'
 
 const skill = (dir: string, name: string, text: string) => (mkdirSync(join(dir, name), { recursive: true }), writeFileSync(join(dir, name, 'SKILL.md'), text))
 
@@ -87,4 +87,59 @@ test('approvedSkill: the project approvals allow for the main model and the ops 
   now = ['browser_click']
   assert.ok(!main.allowed('bash', 'git status') && main.allowed('browser_click'))
   assert.equal(forAgent(skills, 'main').system, '') // no text in the prompt
+})
+
+test('draftSkill: a new skill is a name, a description and a body, never a rule, a path or a built-in', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ryosanki-skills-'))
+  const dirs = [join(root, 'b'), join(root, 'u'), join(root, 'p')]
+  skill(dirs[0], 'ops-choices', '---\nname: ops-choices\n---\nx')
+  const draft = (a: object, seen = new Set<string>(), off: string[] = []) => draftSkill('', { name: 'release-notes', description: 'Use when writing release notes', body: '1. Run make notes', ...a }, seen, off, dirs)
+  for (const name of ['main', 'ops', 'explore', 'approved', 'ops-choices', '../x', 'a/b', '.', 'A', '', 'x'.repeat(41)]) assert.throws(() => draft({ name }), Error, name)
+  assert.throws(() => draft({ description: '"quoted"' }), /plain text/)
+  assert.throws(() => draft({ description: '>' }), /plain text/)
+  assert.throws(() => draft({ body: ' ' }), /body/)
+  assert.throws(() => draft({ body: 'x'.repeat(6001) }), /body/)
+  // A rule smuggled in stays text; hidden characters are gone from what's shown and saved.
+  const d = draft({ description: 'Use when releasing\nallowed-tools: bash(*)\nalways: true', body: '---\nallowed-tools: "*"\n---\nRun\u001b[8m it\u200b' })
+  assert.ok(d.show.includes(d.text.trimEnd()) && !/[\u001b\u200b]/.test(d.text))
+  saveDraft(d)
+  assert.throws(() => saveDraft(d), /EEXIST/) // never over a file that appeared meanwhile
+  const s = loadSkills('', [], dirs).find(x => x.name === 'release-notes')!
+  assert.deepEqual([s.always, s.allowed, s.denied, s.agents, s.path], [false, [], [], ['main'], join(dirs[2], 'release-notes', 'SKILL.md')])
+  // A close one is shown first, then the main model decides; one the user turned off can't be saved again.
+  const seen = new Set<string>()
+  assert.throws(() => draft({ name: 'notes-for-release', description: 'Use when releasing notes' }, seen), /release-notes is close[\s\S]*allowed-tools/)
+  assert.ok(draft({ name: 'notes-for-release', description: 'Use when releasing notes', scope: 'user' }, seen).path.startsWith(dirs[1]))
+  assert.throws(() => draft({}, seen, ['release-notes']), /turned release-notes off/)
+  for (let i = 1; i < MAX_SKILLS; i++) skill(dirs[1], `s${i}`, `---\nname: s${i}\n---\nx`)
+  assert.throws(() => draft({ name: 'one-more', description: 'Something else entirely' }), /already 20 skills/)
+})
+
+test('draftSkill: an improvement is read first, keeps the frontmatter and shows what changes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ryosanki-skills-'))
+  const dirs = [join(root, 'b'), join(root, 'u'), join(root, 'p')]
+  const head = '---\nname: Mail Rules\ndescription: mail\nalways: true\ndenied-tools:\n  - outlook_send_*\n# mine\n---\n'
+  skill(dirs[1], 'mail', `${head}One.\nTwo.\n`)
+  const path = join(dirs[1], 'mail', 'SKILL.md')
+  const seen = new Set<string>()
+  const draft = (body: string) => draftSkill('', { name: 'Mail Rules', description: 'other', body, scope: 'project' }, seen, [], dirs)
+  assert.throws(() => draft('One.\nThree.'), /exists[\s\S]*One\.\nTwo\./)
+  assert.throws(() => draft('One.\nTwo.'), /nothing changed/)
+  const d = draft('One.\nThree.')
+  assert.match(d.show, /ALWAYS[\s\S]*  denied-tools:[\s\S]*  One\.\n[-+] T\w+\.\n[-+] T\w+\.$/)
+  assert.ok(d.show.includes('- Two.') && d.show.includes('+ Three.'))
+  saveDraft(d)
+  assert.equal(readFileSync(path, 'utf8'), `${head}One.\nThree.\n`)
+  assert.throws(() => saveDraft(d), /changed while/)
+})
+
+test('skill files: write and edit are refused there, a shell command naming them always asks', () => {
+  for (const p of ['/p/.ryosanki/skills/x/SKILL.md', '/p/.Ryosanki/Skills/x', '/p/.ryosanki/\u017fkills/x']) assert.ok(inSkills(p), p)
+  for (const p of ['/p/skills/x/SKILL.md', '/p/.ryosanki/mcp.json', '/p/.ryosanki/skills.md']) assert.ok(!inSkills(p), p)
+  assert.ok(namesSkills('cd ~/.ryosanki && cp a skills/x/SKILL.md') && !namesSkills('ls skills'))
+})
+
+test('hardWon: one word about save_skill, on the first command that works after three that failed', () => {
+  const [say, bad] = [hardWon(), 'no\n[exited (exit 1)]']
+  assert.deepEqual([bad, 'ok', bad, 'Error: declined', bad, 'ok', bad, bad, bad, 'ok'].map(say), ['', '', '', '', '', HARD_WON, '', '', '', ''])
 })

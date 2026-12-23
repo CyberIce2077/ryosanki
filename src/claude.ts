@@ -13,7 +13,7 @@ import { createSdkMcpServer, query as claudeQuery, tool, type Options, type SDKM
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { approvedSkill, bashPattern, forAgent, loadSkills, type Skill } from './skills.ts'
+import { approvedSkill, bashPattern, draftSkill, forAgent, hardWon, inSkills, loadSkills, namesSkills, SAVE_SKILL, saveDraft, type Skill } from './skills.ts'
 import { looksRead, type Conn } from './mcp.ts'
 import { BASH_MAX, BASH_TIMEOUT, readJob, run, startJob } from './jobs.ts'
 import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
@@ -159,7 +159,8 @@ export type Events = {
   // A finished tool call: full output, what the model saw, how long it ran, whether it failed.
   tool: (call: ToolCall, seen: string, ms: number, failed: boolean) => void
   // Permission prompt (提訴); always: what 常時 would allow (none: not offered). approve: remember a 常時 for this project.
-  ask: (name: string, detail: string, always?: string, from?: string) => Promise<Decision> // from: who asks (title)
+  // from: who asks (title); must: asks in bypass too (a skill outlives the session).
+  ask: (name: string, detail: string, always?: string, from?: string, must?: boolean) => Promise<Decision>
   approve: (pattern: string) => void
   // Questions for the user (the ask tool, 質問): one answer each (options picked, own words, note); undefined = skipped.
   choose: (qs: Question[]) => Promise<(Answer | undefined)[]>
@@ -182,8 +183,9 @@ export type Result = { reply: string; final?: string; tools: ToolCall[]; usage?:
 // consulted mid-turn) was tested and removed on 2026-12-13: it cost about as much as Opus alone.
 // ops: the helpers for work outside the code (email, chat, issues, the browser), with the servers findServers found.
 // skillsOff: skills turned off in /skills; approved: the project's 常時 approvals (patterns), as they are now.
+// saveSkills: offer save_skill (someone is there to approve, and it's on in /settings).
 // computer: the Mac tool, offered only while on in /computer; may: an app's access (never: refused, ask: the 提訴 request).
-export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; loopCheck?: boolean; computer?: ComputerAccess }
+export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
 export type ComputerAccess = { may: (app: string, act: boolean) => 'yes' | 'ask' | 'never'; grant: (app: string, always: boolean) => void; used: (app: string) => void }
 
 // A path inside the project folder, or an error: write and edit stay in the folder Ryosanki started in.
@@ -440,6 +442,13 @@ export async function askUser(choose: Events['choose'], questions: Question[], f
     return `${head}: ${what}${r.note ? `\n  note: ${r.note}` : ''}`
   })
   return lines.join('\n') + (answers.some(r => !r) ? '\nFor a skipped question, decide yourself if you can, or ask in your reply.' : '')
+}
+
+// write and edit: inside the project, and never a skill file (save_skill asks the user first).
+function writable(cwd: string, path: string) {
+  const full = inside(cwd, path)
+  if (inSkills(full)) throw new Error('skill files are saved with save_skill, which the user approves; their rules (always, allowed-tools, denied-tools) are the user\'s to write. Without save_skill, give the user the text')
+  return full
 }
 
 // The ops helpers' servers: only Ryosanki's own (mcp.ts, ~/.ryosanki/mcp.json, connected by Ryosanki). Nothing comes from the
@@ -700,6 +709,8 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
   const { effort = DEFAULT_EFFORT, model = MODELS[DEFAULT_MODEL].id, explorer = EXPLORER, explorerEffort = ROLES.explore.effort, ops: opsHelper } = models
   const servers = opsHelper?.servers ?? []
   const skills = [...loadSkills(cwd, models.skillsOff), ...(models.approved ? [approvedSkill(models.approved)] : [])]
+  const seenSkills = new Set<string>() // the skills whose text it read this turn (save_skill)
+  const tried = hardWon() // after several failed commands, a word about save_skill
   const main = forAgent(skills, 'main') // its job description (built-in skills/main + the user's) and tool rules
   let helper = { input: 0, output: 0, cost: 0 } // the helpers' calls this turn (explore, ops)
   // This turn's ops outputs in full, as "ops 1", "ops 2" (saved ones get "output N" handles after the turn).
@@ -794,7 +805,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         wrap('grep', a => `${a.pattern}${a.path ? ` in ${a.path}` : ''}`, a => grep(cwd, a.pattern, a.path))),
       tool('write', 'Create or overwrite a file inside the project folder (missing folders are created).', { path: z.string(), content: z.string() },
         wrap('write', a => a.path, a => {
-          const full = inside(cwd, a.path)
+          const full = writable(cwd, a.path)
           mkdirSync(dirname(full), { recursive: true }) // a new folder inside the project needs no bash mkdir (and no approval)
           writeFileSync(full, a.content)
           return `wrote ${a.content.split('\n').length} lines`
@@ -805,7 +816,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           edits: z.array(z.object({ old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() })).optional(),
         },
         wrap('edit', a => a.path, a => {
-          const full = inside(cwd, a.path)
+          const full = writable(cwd, a.path)
           const changes = [...(a.old_string !== undefined ? [{ old_string: a.old_string, new_string: a.new_string ?? '', replace_all: a.replace_all }] : []), ...(a.edits ?? [])]
           if (!changes.length) throw new Error('give old_string and new_string, or edits')
           writeFileSync(full, applyEdits(readFileSync(full, 'utf8'), changes))
@@ -816,15 +827,16 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         wrap('bash', a => a.command, async a => {
           // Said plainly: the main model read "denied" as "hands off this file" and stopped editing it (2026-12-12).
           if (main.denied('bash', a.command)) throw new Error("Ryosanki's skills don't allow this command. Don't try another way; tell the user.")
-          if (!main.allowed('bash', a.command)) {
-            const pattern = bashPattern(a.command)
-            const d = await events.ask('bash', a.command, pattern && `${pattern} · THIS PROJECT`, 'MAIN')
+          const must = namesSkills(a.command)
+          if (must || !main.allowed('bash', a.command)) {
+            const pattern = must ? undefined : bashPattern(a.command)
+            const d = await events.ask('bash', a.command, pattern && `${pattern} · THIS PROJECT`, 'MAIN', must)
             if (d.always && pattern) events.approve(pattern)
             if (!d.ok)
               throw new Error(d.why ? `the user declined to run this command and said: "${d.why}". Do what they said instead.` : "the user declined to run this command. Only this command was refused, not the files it touches or the task; if you don't know why, ask the user.")
           }
           return a.background ? startJob(a.command, cwd, a.description) : run(a.command, cwd, abort.signal, (a.timeout ?? BASH_TIMEOUT / 1000) * 1000)
-        }, s => cap(s, 50, 50))),
+        }, s => cap(s, 50, 50) + (models.saveSkills ? tried(s) : ''))),
       tool('job', 'A background job started with bash: what it printed since you last looked, and whether it is still running; stop: true ends it and everything it started. Output is cut to its first and last 50 lines.',
         { id: z.number().int(), stop: z.boolean().optional() },
         wrap('job', a => `${a.id}${a.stop ? ' stop' : ''}`, a => readJob(a.id, a.stop), s => cap(s, 50, 50))),
@@ -901,7 +913,21 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           return page(text.split('\n'), a.offset ?? 0, READ_LINES, 'open again')
         })),
       ...(Object.keys(main.onDemand).length ? [tool('skill', 'Load the full instructions of one of your skills (listed in your instructions) by name, when it fits the task.', { name: z.enum(Object.keys(main.onDemand) as [string, ...string[]]) },
-        wrap('skill', a => a.name, a => main.onDemand[a.name]))] : []),
+        wrap('skill', a => a.name, a => (seenSkills.add(a.name), main.onDemand[a.name])))] : []),
+      ...(models.saveSkills ? [tool('save_skill', SAVE_SKILL,
+        {
+          name: z.string().describe('the kind of task, e.g. release-notes; an existing name improves that one'),
+          description: z.string().optional().describe('for a new one: "Use when …", one line'),
+          body: z.string().describe('the whole text: steps in order with exact commands, each pitfall with its reason; no story of this session'),
+          scope: z.enum(['project', 'user']).optional().describe('default project; user: every project'),
+        },
+        wrap('save_skill', a => a.name, async a => {
+          const draft = draftSkill(cwd, a, seenSkills, models.skillsOff)
+          const d = await events.ask('save_skill', draft.show, undefined, 'MAIN', true)
+          if (!d.ok) throw new Error(d.why ? `the user didn't want this skill saved and said: "${d.why}". Do what they said instead.` : "the user didn't want this skill saved. Leave it; don't offer it again.")
+          saveDraft(draft)
+          return `saved ${draft.path}; it counts from the next message, and /skills turns it off`
+        }))] : []),
       tool('update_state', "Replace this session's task state: goal, plan, done, todo. Keep it current.", { text: z.string() },
         wrap('update_state', () => '', a => (events.state(a.text), 'ok'))),
       ...(models.computer ? [tool('computer', "Read and drive a running Mac app through Accessibility, and see its window. action: apps (the running apps and their windows), list (an app's elements: id, role, title, description, value), wait (until an element is there and has stopped moving), screenshot (the app's window, as an image you see), press, right_click (says what menu opened), menu (right-click element, then pick item), type (text into the focused field), key (text: a key or combo like cmd+s, return, escape), menubar (item: a path like 'View > Scientific'), click_status (the app's menu bar icon; then list to see its popup). element: a title or description (steadier) or an id from the latest list (ids change when the window does). Actions wait for their element up to timeout seconds (default 5), so no sleeps are needed. The first use of an app asks the user; an app they refused stays refused: don't work around it.",
@@ -986,7 +1012,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         cwd,
         tools: [], // no built-in tools
         mcpServers: { ryosanki: server },
-        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'explore', 'ops', 'skill', 'computer'].map(t => `mcp__ryosanki__${t}`),
+        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'explore', 'ops', 'skill', 'save_skill', 'computer'].map(t => `mcp__ryosanki__${t}`),
         strictMcpConfig: true,
         settingSources: [], // ~/.claude/settings.json can't change model, tools or hooks
         // Connectors: ~75k tokens of schemas per step otherwise. Auto memory: Claude Code's MEMORY.md for this
