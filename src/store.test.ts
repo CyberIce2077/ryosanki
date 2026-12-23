@@ -271,3 +271,12 @@ test('a summary written after the turn adds its tokens and cost to the turn\'s u
   assert.equal(u.cost, 0.501)
   assert.deepEqual(u.models, [summary])
 })
+
+test('usedTurns: every turn with its session, project and background helpers; no recorded cost stays none', () => {
+  const store = openStore(':memory:')
+  const t: Turn = { user: 'x', reply: 'y', tools: [{ name: 'delegate', input: 'explore: a', output: '' }, { name: 'bash', input: 'ls', output: '' }], usage: { input: 9, cached: 0, output: 1, steps: 1, start: 5 } }
+  store.saveTurn('a', '/p', t)
+  store.saveTurn('b', '/q', turn('no usage'))
+  store.addModels(t.id!, [], 0.001)
+  assert.deepEqual(store.usedTurns().map(r => [r.session, r.project, r.background, r.usage?.input, r.usage?.cost]), [['a', '/p', 1, 9, undefined], ['b', '/q', 0, undefined, undefined]])
+})

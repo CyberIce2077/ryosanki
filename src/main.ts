@@ -20,6 +20,7 @@ import { ago, pickSession, titleCard } from './picker.ts'
 import { check as macCheck } from './mac.ts'
 import { approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
+import { statsRows, tally } from './stats.ts'
 import { GATE, hitLine, openStore } from './store.ts'
 import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
@@ -497,6 +498,17 @@ async function changeLogin() {
   saveLogin({ method: 'key', key })
   authLine(true, 'API KEY', `${maskKey(key)} · checked · saved in ${CREDENTIALS.replace(homedir(), '~')}`)
 }
+// /stats: tokens first, by model and by job, for this session, this project and everything; the price last. It opens in the
+// input box's place, so it can be looked at while the main model works; this session's line stays in the conversation.
+const modelName = (model: string) => Object.values(MODELS).find(m => m.id === model)?.label ?? model
+async function showStats() {
+  const turns = store.usedTurns()
+  let drawn = { w: 0, rows: [] as string[] } // the screen redraws 10 times a second while the main model works
+  const rows = (w: number) => (w === drawn.w ? drawn : (drawn = { w, rows: statsRows(turns, id, project, modelName, w) })).rows
+  if (!(await ui.showRows(`${orange('統計')} ${bold('STATS')}`, rows))) return ui.write(rows(79).join('\n') + '\n\n') // piped: the table
+  const t = tally(turns.filter(x => x.session === id))
+  ui.write(`${orangeDim('統計')} ${telemetry([['TOKENS', `${kn(t.tokens)}${t.more.tokens ? '+' : ''}`], ['MESSAGES', t.messages]])}  ${dim('this session')}\n\n`)
+}
 // Every command is listed in DECISIONS.md ("Commands"); add it there when adding it here.
 const commands: Command[] = [
   { name: '/exit', desc: 'Exit Ryosanki', run: () => ui.close() },
@@ -506,6 +518,7 @@ const commands: Command[] = [
   { name: '/permissions', desc: 'Ask before actions, or approve everything (bypass)', run: permissions },
   { name: '/settings', desc: 'Login (API key or subscription), auto continue and the loop check', run: settings },
   { name: '/computer', desc: 'Let the main model read and drive Mac apps, and which apps', run: computerScreen },
+  { name: '/stats', desc: 'Tokens used by model and by job: this session, this project, everything', run: showStats },
 ]
 
 // The SDK's fixed part of every call (its prompt lines, the environment block, Ryosanki's system prompt and tool
@@ -704,7 +717,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     else fixed = Math.max(0, r.usage.start - tokens(sent))
   }
   // What the turn added: the message, then every step's replies, tool calls and results (real, from the backend).
-  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: (r.usage.cost ?? 0) + rerankCost, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
+  const usage = r.usage && { ...(({ added, ...u }) => u)(r.usage), cost: r.usage.cost === undefined ? undefined : r.usage.cost + rerankCost, models: [...reranked, ...(r.usage.models ?? [])], ms: Date.now() - searched }
   // A cut-off turn says so in the saved reply (2026-12-14: an interrupted turn was saved as "I'll open Teams…" and read
   // as done by the next turns and by history search).
   const go = !!r.handover && setting('auto.continue') && handovers < MAX_HANDOVERS

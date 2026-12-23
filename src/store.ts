@@ -231,8 +231,15 @@ export function openStore(file: string) {
     const row = db.prepare('SELECT usage FROM turns WHERE id = ?').get(turnId) as { usage: string | null } | undefined
     if (!row?.usage) return
     const u = JSON.parse(row.usage) as Usage
-    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, cost: (u.cost ?? 0) + cost, models: [...(u.models ?? []), ...models] }), turnId)
+    db.prepare('UPDATE turns SET usage = ? WHERE id = ?').run(JSON.stringify({ ...u, cost: u.cost === undefined ? undefined : u.cost + cost, models: [...(u.models ?? []), ...models] }), turnId)
   }
+
+  // Every turn's usage, for /stats; background: the helpers it started with delegate (their tokens aren't in its usage).
+  const usedTurns = () =>
+    (db.prepare(`SELECT t.session_id AS session, s.project, t.usage, coalesce(d.n, 0) AS background
+                 FROM turns t JOIN sessions s ON s.id = t.session_id
+                 LEFT JOIN (SELECT turn_id, count(*) AS n FROM tool_calls WHERE name = 'delegate' GROUP BY turn_id) d ON d.turn_id = t.id`).all() as { session: string; project: string; usage: string | null; background: number }[])
+      .map(r => ({ ...r, usage: r.usage ? (JSON.parse(r.usage) as Usage) : undefined }))
 
   const rename = (id: string, name: string) => void db.prepare('UPDATE sessions SET name = ? WHERE id = ?').run(name, id)
 
@@ -337,5 +344,5 @@ export function openStore(file: string) {
       })
   }
 
-  return { saveTurn, addChat, chat, open, unsummarized, setSummary, addModels, matching, load, sessions, rename, search, rank, related, unembedded, unembeddedCount, saveVectors, vectors, setState, getState, getSetting, setSetting, close: () => db.close() }
+  return { saveTurn, addChat, chat, open, unsummarized, setSummary, addModels, usedTurns, matching, load, sessions, rename, search, rank, related, unembedded, unembeddedCount, saveVectors, vectors, setState, getState, getSetting, setSetting, close: () => db.close() }
 }
