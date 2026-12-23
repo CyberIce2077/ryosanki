@@ -149,6 +149,8 @@ On macOS the main model can read and drive running apps (list their elements, pr
 
 `SKILL.md` files, like Claude Code's, with Ryosanki's fields: `agents` (main, ops, explore), `always` (in every call, or loaded when it fits), `denied-tools` (blocked in code) and `allowed-tools` (no approval). The built-in job descriptions are skills too (`skills/`); yours go in `~/.ryosanki/skills` or a project's `.ryosanki/skills`. `/skills` lists them with what they cost per call and turns them on or off.
 
+The main model can write skills too: after work that took several attempts, a correction from you or a workflow worth repeating, it proposes one, or an improvement to one of yours. You see the whole text (for an improvement, what changes) and approve it, in bypass too, because a skill outlives the session. It can't give itself tool rules or an always-on skill, replace a built-in one or change your frontmatter. `/settings` → `WRITE SKILLS` turns it off.
+
 ### Sessions and search
 
 Everything goes into one SQLite database, `~/.ryosanki/ryosanki.db`: the conversations (everything the chat showed, commands included, so a resumed session looks exactly as it did), the project memory and each session's task state, with every update kept as history. Nothing lands in the project's repo. On exit Ryosanki prints how to resume. Each session is an episode of its folder: resuming one opens with its title card (`第参話` = the folder's third session), and the picker lists sessions by episode.
