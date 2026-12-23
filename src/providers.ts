@@ -56,7 +56,7 @@ export async function listProviders(ui: ReturnType<typeof startUI>) {
     const models = (n: number) => `${n} MODEL${n === 1 ? '' : 'S'}`
     return [
       { section: '', name: 'ADD PROVIDER', key: ADD, on: true, cols: notes.get(ADD) ?? 'a program on this computer, another computer over ssh, or a web address', tools: [] },
-      ...found.map(f => ({ section: 'FOUND ON THIS COMPUTER  Enter: use it', name: f.kind.padEnd(nameW), key: `+${f.base}`, on: true, cols: `${new URL(f.base).host.padEnd(whereW)}  ${notes.get(`+${f.base}`) ?? models(f.models.length)}`, tools: [] })),
+      ...found.map(f => ({ section: f.tunnel ? 'FOUND THROUGH AN SSH TUNNEL  it runs on another computer · Enter: use it while the tunnel is open' : 'FOUND ON THIS COMPUTER  Enter: use it', name: f.kind.padEnd(nameW), key: `+${f.base}`, on: true, cols: `${new URL(f.base).host.padEnd(whereW)}  ${notes.get(`+${f.base}`) ?? models(f.models.length)}`, tools: [] })),
       ...names.map((n, i): McpRow => {
         const p = have[n]
         const [state, says]: [McpRow['state'], string] =
