@@ -4,7 +4,7 @@
 // every tool output passes through Ryosanki and is capped before the model sees it. Within a turn the SDK
 // runs its own loop (steps append); between turns Ryosanki rebuilds the prompt.
 // ponytail: no per-step stubbing (maxTurns: 1 + sessionStore) yet; add when browser screenshots land.
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -200,6 +200,21 @@ export function inside(cwd: string, path: string) {
 }
 // The files with API keys, however they're spelled or linked: with the home folder as the project, a key would reach the model.
 const holdsKeys = (full: string) => [CREDENTIALS, PROVIDERS].some(f => { try { return statSync(f).ino === statSync(full).ino } catch { return false } })
+
+// `open page.html`, alone and for files of the project, runs without asking (the user, 2026-12-24). Only kinds that are
+// looked at: on a Mac, open also runs things (.command, .terminal, .app, scripts), and a cloned project can bring one.
+// No options, URLs, ~, wildcards or anything the shell expands; links count as what they point to.
+const VIEWED = new Set('html htm pdf png jpg jpeg gif webp svg txt md csv mp3 m4a wav mp4 mov webm'.split(' '))
+export function opensProjectFile(cwd: string, command: string) {
+  const paths = /^open((?: +(?:"[^"$`\\:\r\n]+"|'[^':\r\n]+'|[\w@%+=,./][\w@%+=,./-]*))+) *$/.exec(command)?.[1].match(/"[^"]+"|'[^']+'|[^ ]+/g)
+  return !!paths && paths.every(p => {
+    try {
+      const path = p.replace(/^["']|["']$/g, '')
+      const full = inside(realpathSync(cwd), realpathSync(resolve(cwd, path)))
+      return !path.startsWith('-') && statSync(full).isFile() && VIEWED.has(extname(full).slice(1).toLowerCase())
+    } catch { return false } // not there, or outside the project: ask
+  })
+}
 
 // Lines matching a regular expression, as path:line: text, in a file or a folder (recursively; dot folders,
 // node_modules, binary and files over 1MB skipped). No approval: it only reads, like read. Lets the main model find the
@@ -825,13 +840,13 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           writeFileSync(full, applyEdits(readFileSync(full, 'utf8'), changes))
           return changes.length > 1 ? `edited (${changes.length} changes)` : 'edited'
         })),
-      tool('bash', `Run a shell command in the project folder (${models.bypass ? 'approvals are off: it runs without asking' : 'the user approves each one'}). A public web page or API: curl it here, asking for as little as answers the question. Long output is cut to its first and last 50 lines. It stops after ${BASH_TIMEOUT / 1000} s unless you give a longer timeout (seconds, at most ${BASH_MAX / 1000}); a time-out stops the command and everything it started. Anything that may take more than a couple of minutes, or doesn't end on its own, runs in the background: set background and a description (e.g. builds, deploys, test suites, waiting on CI or another service, watchers, servers, conversions): it runs on across turns, you get a job number, read its output or stop it with the job tool, and Ryosanki tells you when it ends. Never send keystrokes or clicks to whatever app is in front (osascript with System Events 'keystroke' or 'key code', cliclick and the like): Ryosanki runs in that terminal, and a key there reaches it (an Esc stops this turn). To drive an app, use the computer tool; its keys go to that app only.`,
+      tool('bash', `Run a shell command in the project folder (${models.bypass ? 'approvals are off: it runs without asking' : 'the user approves each one, except open with a page, image or document of the project, on its own: open page.html'}). A public web page or API: curl it here, asking for as little as answers the question. Long output is cut to its first and last 50 lines. It stops after ${BASH_TIMEOUT / 1000} s unless you give a longer timeout (seconds, at most ${BASH_MAX / 1000}); a time-out stops the command and everything it started. Anything that may take more than a couple of minutes, or doesn't end on its own, runs in the background: set background and a description (e.g. builds, deploys, test suites, waiting on CI or another service, watchers, servers, conversions): it runs on across turns, you get a job number, read its output or stop it with the job tool, and Ryosanki tells you when it ends. Never send keystrokes or clicks to whatever app is in front (osascript with System Events 'keystroke' or 'key code', cliclick and the like): Ryosanki runs in that terminal, and a key there reaches it (an Esc stops this turn). To drive an app, use the computer tool; its keys go to that app only.`,
         { command: z.string(), timeout: z.number().int().min(1).max(BASH_MAX / 1000).optional(), background: z.boolean().optional(), description: z.string().optional().describe('with background: a few words the user sees in the jobs panel, e.g. "Deploy to staging"') },
         wrap('bash', a => a.command, async a => {
           // Said plainly: the main model read "denied" as "hands off this file" and stopped editing it (2026-12-12).
           if (main.denied('bash', a.command)) throw new Error("Ryosanki's skills don't allow this command. Don't try another way; tell the user.")
           const must = namesSkills(a.command)
-          if (must || !main.allowed('bash', a.command)) {
+          if (must || !(main.allowed('bash', a.command) || opensProjectFile(cwd, a.command))) {
             const pattern = must ? undefined : bashPattern(a.command)
             const d = await events.ask('bash', a.command, pattern && `${pattern} · THIS PROJECT`, 'MAIN', must)
             if (d.always && pattern) events.approve(pattern)
