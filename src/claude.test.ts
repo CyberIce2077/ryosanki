@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEdits, askUser, failedAnswer, grep, inside, parsePicks, readImage, readView, replace, stepTokens, usedSince } from './claude.ts'
+import { applyEdits, askUser, failedAnswer, grep, inside, opensProjectFile, parsePicks, readImage, readView, replace, stepTokens, usedSince } from './claude.ts'
 import { execFileSync } from 'node:child_process'
 import { looksRead } from './mcp.ts'
 
@@ -48,6 +48,16 @@ test('read, write and edit stay inside the project folder', () => {
   assert.equal(inside('/p/proj', 'src/a.ts'), '/p/proj/src/a.ts')
   assert.throws(() => inside('/p/proj', '../other/a.ts'), /outside the project folder/)
   assert.throws(() => inside('/p/proj', '/etc/hosts'), /outside the project folder/)
+})
+
+test('open runs without asking for pages, images and documents of the project, nothing else', () => {
+  const top = mkdtempSync(join(tmpdir(), 'ryosanki-')), dir = join(top, 'proj')
+  mkdirSync(join(dir, 'sub'), { recursive: true }); mkdirSync(join(dir, 'X.app')); mkdirSync(join(dir, 'dir.html'))
+  for (const f of ['page.html', 'my shot.PNG', 'sub/a-b.pdf', 'run.command', 'x.terminal', 's.py', 'noext', '-a.html', '../out.html']) writeFileSync(join(dir, f), 'x')
+  symlinkSync(join(top, 'out.html'), join(dir, 'link.html')); symlinkSync(join(dir, 'run.command'), join(dir, 'sneaky.html'))
+  for (const c of ['open page.html', 'open ./page.html', `open ${dir}/page.html`, 'open "my shot.PNG"', "open 'my shot.PNG' sub/a-b.pdf"]) assert.ok(opensProjectFile(dir, c), c)
+  for (const c of ['open run.command', 'open x.terminal', 'open X.app', 'open s.py', 'open noext', 'open dir.html', 'open .', 'open', 'open missing.html', 'open ../out.html', 'open link.html', 'open sneaky.html',
+    'open page.html run.command', 'open -a Terminal page.html', 'open "-a.html"', 'open https://example.com/page.html', 'open "file:page.html"', 'open page.html; rm x', 'open page.html && ls', 'open page.html\nrm x', 'open page.html | sh', 'open "$(rm x).html"', 'open "`id`.html"', 'open *.html', 'open ~/page.html', 'open page.html > x', 'open page.html &', 'reopen page.html']) assert.ok(!opensProjectFile(dir, c), c)
 })
 
 test('parsePicks reads the rerank model\'s array: valid, unique, at most 3', () => {
