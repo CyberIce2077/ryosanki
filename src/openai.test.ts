@@ -284,14 +284,12 @@ test('Claude with an unpriced provider helper, and the reverse: no total, the kn
     assert.deepEqual(u.models!.map(m => [m.role, m.model, 'cost' in m]), [['main', model, model === CLAUDE], ['explore', explorer, explorer === CLAUDE]])
     const known = model === CLAUDE ? (200 * 1 + 20 * 10) / 1e6 : (100 * 1 + 10 * 10) / 1e6
     near(u.models!.find(m => m.model === CLAUDE)!.cost, known)
-    near(stats().cost, known)
-    assert.deepEqual(stats().more, { tokens: false, time: false, cost: true })
+    assert.deepEqual(stats().more, { tokens: false, time: false })
   }
   // Both priced: a whole total, without +.
   script = [use('explore', { question: 'q' }), say('found'), say('done')]
   const { usage, stats } = await saved({ model: CLAUDE, explorer: 'mock/org/big' })
   near(usage().cost, (300 * 1 + 30 * 10) / 1e6)
-  assert.equal(stats().more.cost, false)
 })
 
 test('an unpriced provider helper that ends after its turn takes the total away, not the known part; a cut-off turn has none', async () => {
@@ -306,14 +304,13 @@ test('an unpriced provider helper that ends after its turn takes the total away,
   finish()
   for (let i = 0; i < 100 && usage().open; i++) await new Promise(ok => setTimeout(ok, 20))
   assert.deepEqual([usage().open, 'cost' in usage(), usage().models!.map(m => [m.role, 'cost' in m])], [0, false, [['main', true], ['explore', false]]])
-  near(stats().cost, known)
-  assert.deepEqual(stats().more, { tokens: false, time: false, cost: true })
+  assert.deepEqual(stats().more, { tokens: false, time: false })
 
   for (const model of [CLAUDE, 'mock/plain']) {
     const abort = new AbortController()
     script = [use('recall', { query: 'x' }), res => (res.writeHead(200), void res.write(chunk({ content: 'Never ending' })))]
     const { usage, stats } = await saved({ model }, abort, { text: () => abort.abort() })
-    assert.deepEqual([usage().partial, usage().input, 'cost' in usage(), stats().cost, stats().more.cost], [true, 100, false, 0, true])
+    assert.deepEqual([usage().partial, usage().input, 'cost' in usage()], [true, 100, false])
   }
 })
 
@@ -347,7 +344,7 @@ test('models without tools or images', async () => {
   assert.equal(asked[1].body.messages[1].content[0].image_url.url, 'data:image/png;base64,AAAA')
   assert.ok(!choicesOf('explore').includes('mock/mute') && choicesOf('main').includes('mock/mute'))
   assert.equal(choicesOf('main', 'gone/x').at(-1), 'gone/x') // never replaced by Claude in silence
-  assert.deepEqual([modelInfo('mock/org/big').backend, modelInfo('mock/org/big').label, modelInfo('mock/org/big').cost], ['MOCK', 'ORG/BIG', '$1/$10'])
+  assert.deepEqual([modelInfo('mock/org/big').backend, modelInfo('mock/org/big').label], ['MOCK', 'ORG/BIG'])
 })
 
 test('providers.json: private, its keys out of the environment, never read by a tool, its mistakes named without quoting it', () => {

@@ -99,17 +99,17 @@ const wrapUp = (why: string) =>
 // The models Ryosanki offers (/model); the default is Sonnet: in the tests of 2026-12-13 it did everything Opus did at
 // ~40% of the cost and ~55% of the time (DECISIONS.md, "Orchestration with Claude models").
 export const MODELS = {
-  haiku: { id: 'claude-haiku-5-5', label: 'HAIKU 5.5', cost: '¢', speed: 'FAST' },
-  sonnet: { id: 'claude-sonnet-5-5', label: 'SONNET 5.5', cost: '$', speed: 'FAST' },
-  opus: { id: 'claude-opus-5-5', label: 'OPUS 5.5', cost: '$$$', speed: 'SLOW' },
+  haiku: { id: 'claude-haiku-5-5', label: 'HAIKU 5.5', speed: 'FAST' },
+  sonnet: { id: 'claude-sonnet-5-5', label: 'SONNET 5.5', speed: 'FAST' },
+  opus: { id: 'claude-opus-5-5', label: 'OPUS 5.5', speed: 'SLOW' },
 } as const
 export type ModelName = keyof typeof MODELS | ProviderModel
-// What /model and the header show of a model. A provider's: its own id, and its prices when the file has them.
-export function modelInfo(name: ModelName): { id: string; label: string; short: string; backend: string; cost?: string; effort: boolean } {
+// What /model and the header show of a model. A provider's: its own id.
+export function modelInfo(name: ModelName): { id: string; label: string; short: string; backend: string; effort: boolean } {
   if (!isProviderModel(name)) return { ...MODELS[name], short: name.toUpperCase(), backend: 'CLAUDE', effort: true }
   const m = loadProviders().models.find(m => m.name === name)
   const [backend, id] = [name.slice(0, name.indexOf('/')).toUpperCase(), name.slice(name.indexOf('/') + 1).toUpperCase()]
-  return { id: name, label: id, short: id, backend, effort: !!m?.effort, ...(m?.price && { cost: `$${m.price.input}/$${m.price.output}` }) }
+  return { id: name, label: id, short: id, backend, effort: !!m?.effort }
 }
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]

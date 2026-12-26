@@ -237,9 +237,9 @@ export function openStore(file: string) {
 
   // Every turn's usage, for /stats; background: the helpers it started with delegate (their tokens aren't in its usage).
   const usedTurns = () =>
-    (db.prepare(`SELECT t.session_id AS session, s.project, t.usage, coalesce(d.n, 0) AS background
+    (db.prepare(`SELECT t.session_id AS session, s.project, t.created_at AS at, t.usage, coalesce(d.n, 0) AS background
                  FROM turns t JOIN sessions s ON s.id = t.session_id
-                 LEFT JOIN (SELECT turn_id, count(*) AS n FROM tool_calls WHERE name = 'delegate' GROUP BY turn_id) d ON d.turn_id = t.id`).all() as { session: string; project: string; usage: string | null; background: number }[])
+                 LEFT JOIN (SELECT turn_id, count(*) AS n FROM tool_calls WHERE name = 'delegate' GROUP BY turn_id) d ON d.turn_id = t.id`).all() as { session: string; project: string; at: string; usage: string | null; background: number }[])
       .map(r => ({ ...r, usage: r.usage ? (JSON.parse(r.usage) as Usage) : undefined }))
 
   const rename = (id: string, name: string) => void db.prepare('UPDATE sessions SET name = ? WHERE id = ?').run(name, id)
