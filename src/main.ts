@@ -556,11 +556,12 @@ let fixed = 2200
 let recalled = 0 // tokens of relevant history the last call carried (automatic retrieval)
 
 // What the next call sends (the fixed part + project memory + task state + last turns) against what an
-// append-only agent would carry by now (the fixed part + every turn in full, real counts where the backend gave them).
+// append-only agent would carry by now (the fixed part + the same project memory, like a CLAUDE.md + every turn in full,
+// real counts where the backend gave them). A short chat is near 0%: there's nothing to leave out yet.
 function sizes() {
   const { parts, kept } = assemble(memory, state, turns)
   const sends = fixed + tokens(message(memory, state, turns, '')) + recalled
-  return { parts, kept, sends, history: fixed + historyTokens(turns) }
+  return { parts, kept, sends, history: fixed + tokens(parts.memory) + historyTokens(turns) }
 }
 
 function meter(): Turn['meter'] {
