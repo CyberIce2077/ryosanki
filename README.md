@@ -143,7 +143,7 @@ While the model works, each step shows in the conversation: the live one with a 
 
 `/model` picks the model and effort for each job: MAIN (Opus 5.5 at medium effort by default, like Claude Code, or Sonnet) does the work; helper models (Haiku by default) explore the code, do the side work (`ops`), write the one-line turn summaries and pick the relevant past turns. A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
 
-`/stats` adds up the tokens by model and by job for this session, this project and everything, with the share that came from the cache, the time, and the API price last. A `+` means part of a number wasn't saved, so it's at least that.
+`/stats` shows what every model and role used, in three tabs (←→): `OVERVIEW` with a calendar of your days, `MODELS` with the roles each one did, and `ROLES` with the models that did them. For each: its tokens, its share, what it read and wrote, and how much came from the cache. `T` changes the time (all, 30 days, 7 days, today), `P` between everything, this project and this session. A `+` means part of a number wasn't saved, so it's at least that.
 
 ### Other providers
 

@@ -23,7 +23,7 @@ import { ago, pickSession, titleCard } from './picker.ts'
 import { check as macCheck } from './mac.ts'
 import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
-import { backgroundUse, statsRows, tally } from './stats.ts'
+import { backgroundUse, SCOPES, statsRows, TABS, tally, TIMES, type View } from './stats.ts'
 import { GATE, hitLine, openStore } from './store.ts'
 import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
@@ -189,7 +189,7 @@ async function setModel(arg: string) {
       options: choices(r).map(c => ({
         label: modelInfo(c).label,
         level: effortOf(r, c) && EFFORTS.indexOf(effortOf(r, c)!),
-        detail: telemetry([...(isProviderModel(c) ? [['FROM', modelInfo(c).backend] as [string, string]] : []), ...(modelInfo(c).cost ? [['COST', modelInfo(c).cost!.padEnd(3)] as [string, string]] : [])]) + (c === ROLES[r].model ? `  ${dim('DEFAULT')}` : ''),
+        detail: telemetry(isProviderModel(c) ? [['FROM', modelInfo(c).backend]] : []) + (c === ROLES[r].model ? `  ${dim('DEFAULT')}` : ''),
       })),
     }))
     const before = rolesLine()
@@ -512,16 +512,28 @@ async function changeLogin() {
   saveLogin({ method: 'key', key })
   authLine(true, 'API KEY', `${maskKey(key)} · checked · saved in ${CREDENTIALS.replace(homedir(), '~')}`)
 }
-// /stats: tokens first, by model and by job, for this session, this project and everything; the price last. It opens in the
+// /stats: every model and role, in three tabs, for a time and a scope (S-A D-A M-A, picked 2026-12-26). It opens in the
 // input box's place, so it can be looked at while the main model works; this session's line stays in the conversation.
 const modelName = (model: string) => (isProviderModel(model) ? modelInfo(model).label : (Object.values(MODELS).find(m => m.id === model)?.label ?? model))
 async function showStats() {
   const turns = store.usedTurns()
-  let drawn = { w: 0, rows: [] as string[] } // the screen redraws 10 times a second while the main model works
-  const rows = (w: number) => (w === drawn.w ? drawn : (drawn = { w, rows: statsRows(turns, id, project, modelName, w) })).rows
-  if (!(await ui.showRows(`${orange('統計')} ${bold('STATS')}`, rows))) return ui.write(rows(79).join('\n') + '\n\n') // piped: the table
+  const view: View = { tab: 0, time: 0, scope: 0 }
+  let drawn = { key: '', rows: [] as string[] } // the screen redraws 10 times a second while the main model works
+  const rows = (w: number) => {
+    const key = JSON.stringify([w, view])
+    return (key === drawn.key ? drawn : (drawn = { key, rows: statsRows(turns, view, id, project, modelName, w) })).rows
+  }
+  const press = (typed: string, name: string) => {
+    if (name === 'left' || name === 'right') view.tab = (view.tab + (name === 'left' ? TABS.length - 1 : 1)) % TABS.length
+    else if (typed === 't') view.time = (view.time + 1) % TIMES.length
+    else if (typed === 'p') view.scope = (view.scope + 1) % SCOPES.length
+    else return false
+    return true
+  }
+  if (!(await ui.showRows(`${orange('統計')} ${bold('STATS')}`, rows, { hint: '(←→ TAB · T TIME · P PROJECT · ESC)', press }))) // piped: every tab
+    return ui.write(TABS.map((_, tab) => statsRows(turns, { ...view, tab }, id, project, modelName, 79).join('\n')).join('\n\n') + '\n\n')
   const t = tally(turns.filter(x => x.session === id))
-  ui.write(`${orangeDim('統計')} ${telemetry([['TOKENS', `${kn(t.tokens)}${t.more.tokens ? '+' : ''}`], ['MESSAGES', t.messages]])}  ${dim('this session')}\n\n`)
+  ui.write(`${orangeDim('統計')} ${telemetry([['TOKENS', `${kn(t.all.input + t.all.output)}${t.more.tokens ? '+' : ''}`], ['MESSAGES', t.messages]])}  ${dim('this session')}\n\n`)
 }
 // Every command is listed in DECISIONS.md ("Commands"); add it there when adding it here.
 const commands: Command[] = [
@@ -533,7 +545,7 @@ const commands: Command[] = [
   { name: '/permissions', desc: 'Ask before actions or approve everything (bypass), and remove saved approvals', run: permissions },
   { name: '/settings', desc: 'Login (API key or subscription), auto continue and the loop check', run: settings },
   { name: '/computer', desc: 'Let the main model read and drive Mac apps, and which apps', run: computerScreen },
-  { name: '/stats', desc: 'Tokens used by model and by job: this session, this project, everything', run: showStats },
+  { name: '/stats', desc: 'Tokens used by every model and role: by day, for everything, this project or this session', run: showStats },
 ]
 
 // The SDK's fixed part of every call (its prompt lines, the environment block, Ryosanki's system prompt and tool

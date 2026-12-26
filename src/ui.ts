@@ -58,6 +58,8 @@ export type Command = { name: string; desc: string; run: (args: string) => void 
 type Key = { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean }
 // A key that types text. Not DEL (\x7f, what Backspace sends): it passes `>= ' '`, and Backspace at the start of the
 // input typed an invisible character, moving the cursor right (fixed 2026-12-13).
+// The keys of a screen of rows: what its title says, and press: true when the key changed the view.
+export type TableKeys = { hint: string; press: (typed: string, name: string) => boolean }
 export const printable = (str: string | undefined, key: Key): str is string => !!str && !key.ctrl && !key.meta && str >= ' ' && str !== '\x7f'
 
 // Palette (docs/DESIGN.md): orange for structure and what's selected, dim orange for rules, colour fills
@@ -675,7 +677,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   let asking: { name: string; detail: string; always?: string; from: string; at: number; why: string; done: (d: Decision) => void } | undefined
   let danger = '' // bypass on: how far (THIS SESSION / THIS PROJECT / EVERYWHERE), signed on the status line
   // /permissions (2026-12-14, picked: the mode only): a radio list; current: the mode in force.
-  let moding: { title: string; rows: Row[]; at: number; current: number; done: (i?: number) => void; back?: boolean; on?: boolean[]; secret?: Secret; form?: Form; table?: (w: number) => string[] } | undefined // on: a list of switches (/settings); secret: the key box; back: a box opened from the list, Esc goes back to it; table: rows to read (/stats), at: the first one shown
+  let moding: { title: string; rows: Row[]; at: number; current: number; done: (i?: number) => void; back?: boolean; on?: boolean[]; secret?: Secret; form?: Form; table?: (w: number) => string[]; keys?: TableKeys } | undefined // on: a list of switches (/settings); secret: the key box; back: a box opened from the list, Esc goes back to it; table: rows to read (/stats), at: the first one shown
   const choices = (a: NonNullable<typeof asking>): ('approve' | 'always' | 'deny')[] => ['approve', ...(a.always ? (['always'] as const) : []), 'deny']
   // Questions from the main model (質問, design A picked 2026-12-13; notes, several questions, multi-select and the framed preview
   // added the same day, like Claude Code's): per question the highlighted row, your own words, the checked options and
@@ -875,7 +877,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     }
     if (moding) {
       const md = moding
-      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.secret ? '(PASTE · ENTER · ESC)' : md.form ? '(ENTER NEXT · ↑ BACK · ESC)' : md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : md.back ? '(↑↓ · ENTER · ESC BACK)' : '(↑↓ · ENTER · ESC)')} `
+      const title = `${orangeDim('═══')} ${md.title} ${styleText('dim', md.keys ? md.keys.hint : md.secret ? '(PASTE · ENTER · ESC)' : md.form ? '(ENTER NEXT · ↑ BACK · ESC)' : md.on ? '(↑↓ · SPACE ON/OFF · ENTER · ESC)' : md.back ? '(↑↓ · ENTER · ESC BACK)' : '(↑↓ · ENTER · ESC)')} `
       live.push(clip(title, w) + orangeDim('═'.repeat(Math.max(0, w - cells(title)))))
       if (md.secret) {
         // The key box (L-B): what's pasted shows as dots between its first and last characters, never in full.
@@ -1433,7 +1435,8 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
         else if (printable(str, key)) typeInForm(f, str)
         return render()
       }
-      if (md.table && (key.name === 'up' || key.name === 'down')) md.at += key.name === 'up' ? -1 : 1 // kept inside by render
+      if (md.keys?.press(printable(str, key) ? str.toLowerCase() : '', key.name ?? '')) md.at = 0 // another view, from its top
+      else if (md.table && (key.name === 'up' || key.name === 'down')) md.at += key.name === 'up' ? -1 : 1 // kept inside by render
       else if (key.name === 'up' || key.name === 'down') md.at = (md.at + (key.name === 'up' ? md.rows.length - 1 : 1)) % md.rows.length
       else if (md.on && md.rows[md.at].value === undefined && (str === ' ' || key.name === 'left' || key.name === 'right')) md.on[md.at] = !md.on[md.at]
       else if (key.name === 'return') return modeDone(md.at)
@@ -1770,10 +1773,10 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     })
   // What the open /mcp or /providers screen is busy with, in the state line.
   const working = (text: string) => void (mcping?.working && ((mcping.working = `${text} · esc to cancel`), render()))
-  // Rows to read (/stats), ↑↓ when they don't fit. table: the rows for a width. Resolves true when closed.
-  const showRows = (title: string, table: (w: number) => string[]) =>
+  // Rows to read (/stats), ↑↓ when they don't fit. table: the rows for a width; keys: its own keys. Resolves true when closed.
+  const showRows = (title: string, table: (w: number) => string[], keys: TableKeys) =>
     new Promise<boolean>(done => {
-      moding = { title, rows: [], at: 0, current: -1, table, done: () => done(true) }
+      moding = { title, rows: [], at: 0, current: -1, table, keys, done: () => done(true) }
       scroll = 0
       render()
     })
