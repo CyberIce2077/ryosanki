@@ -95,24 +95,19 @@ To use your own GPU, see [Other providers](#other-providers).
 
 ## Install
 
-```sh
-npm i -g ryosanki
-```
-
-Needs Node 24 or later. Built and tested on macOS; Linux should work but isn't tested yet. The first start downloads a 37 MB search model to `~/.ryosanki/models/`.
-
-<details>
-<summary><b>From source instead</b></summary>
+Ryosanki isn't on npm yet, so install it from source. Needs Node 24 or later:
 
 ```sh
 git clone https://github.com/CyberIce2077/ryosanki.git
 cd ryosanki
 npm install
-npm link              # puts `ryosanki` on your PATH; runs the TypeScript directly
+npm run build
+npm link              # puts `ryosanki` on your PATH
 ```
 
-`npm test` runs the tests, `npm run check` type-checks. To update, `git pull`.
-</details>
+Keep the folder: the command runs from it. Built and tested on macOS; Linux should work but isn't tested yet. The first start downloads a 37 MB search model to `~/.ryosanki/models/`.
+
+`npm test` runs the tests, `npm run check` type-checks, `npm start` runs the TypeScript directly, without a build.
 
 ## Log in
 
@@ -257,8 +252,12 @@ Orange on black, with EVA-02 red for what's live. The line under the input start
 
 ## Update
 
+In the folder you cloned:
+
 ```sh
-npm i -g ryosanki@latest
+git pull
+npm install
+npm run build
 ```
 
 ## Uninstall
