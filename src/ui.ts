@@ -573,7 +573,7 @@ export function jumpLabel(unseen: number) {
   return unseen ? `${onBlue(' 受信 ')} ${blue(`${unseen} NEW LINE${unseen === 1 ? '' : 'S'}`)} ${back}` : `${orange('最下部')} ${back}`
 }
 
-// The main model's markdown, styled (design M4, 2026-12-12): **bold** bold, `code` on a dark grey chip, headings as a
+// The main model's markdown, styled (design M4, 2026-12-12): **bold** bold, *this* italic (2026-12-27), `code` on a dark grey chip, headings as a
 // panel title (dim orange ▍ + bold caps), code blocks behind a dim orange gutter in light grey; the ``` fences
 // themselves are hidden. Line by line, because replies stream: line() styles a finished line (null = hide it)
 // and keeps track of code blocks; peek() styles the line still streaming without changing that.
@@ -581,7 +581,15 @@ export function markdown() {
   let block = false
   const chip = (s: string) => (colors ? `\x1b[48;5;236m ${s} \x1b[49m` : `\`${s}\``)
   const grey = (s: string) => (colors ? `\x1b[38;5;250m${s}\x1b[39m` : s)
-  const inline = (s: string) => s.replace(/`([^`]+)`/g, (_, c: string) => chip(c)).replace(/\*\*(.+?)\*\*/g, (_, b: string) => styleText('bold', b))
+  // *italic* only around words: not 2 * 3, *.ts, src/*.js or a "* " list item. Code is set aside first, its stars stay.
+  const italic = (s: string) => s.replace(/(?<![\p{L}\p{N}*/\\])\*(?=[\p{L}\p{N}"'“‘(\0\x1b])([^*]*[^*\s])\*(?![\p{L}\p{N}*])/gu, (_, i: string) => styleText('italic', i))
+  const inline = (s: string) => {
+    const code: string[] = []
+    const bold = s
+      .replace(/`([^`]+)`/g, (_, c: string) => `\0${code.push(chip(c)) - 1}\0`)
+      .replace(/\*\*(\*?.+?\*?)\*\*(?!\*)/g, (_, b: string) => styleText('bold', italic(b))) // its own first: ***both***
+    return italic(bold).replace(/\0(\d+)\0/g, (_, n: string) => code[Number(n)])
+  }
   const style = (raw: string) => {
     if (block) return `  ${orangeDim('│')} ${grey(raw)}`
     const h = raw.match(/^#{1,6}\s+(.*)/)
