@@ -87,7 +87,7 @@ const MAX_STEPS = 100
 const WRAP_STEPS = 90
 const WRAP_AT = 0.75
 const STOP_AT = 0.9
-// The window those shares are of: at most 200k, what the guard was designed for. The SDK reports 1M for Opus 5.5, so
+// The window those shares are of: at most 200k, what the guard was designed for. The SDK reports 1M for Opus 5.6, so
 // it would wrap at 750k and never fired (the cryo session's turn 1 reached about 230k, 2026-12-17). A handover costs
 // one fresh message (~15–30k written); past 150k each step re-reads that much more from the cache (DECISIONS.md, 2026-12-19).
 const WINDOW_CAP = 200_000
@@ -96,12 +96,12 @@ export const CONTINUE_MARK = '[continue]'
 const wrapUp = (why: string) =>
   `(From Ryosanki, not the user: this turn is near its limit: ${why}. If the task is finished, finish as usual. If not, call update_state with what is done and exactly what comes next, then stop and end your reply with the line ${CONTINUE_MARK}: Ryosanki goes on in a fresh turn with your task state.)`
 
-// The models Ryosanki offers (/model); the default is Sonnet: in the tests of 2026-12-13 it did everything Opus did at
+// The models Ryosanki offers (/model); the default is Opus (ROLES). Sonnet: in the tests of 2026-12-13 it did everything Opus did at
 // ~40% of the cost and ~55% of the time (DECISIONS.md, "Orchestration with Claude models").
 export const MODELS = {
   haiku: { id: 'claude-haiku-5-5', label: 'HAIKU 5.5', speed: 'FAST' },
-  sonnet: { id: 'claude-sonnet-5-5', label: 'SONNET 5.5', speed: 'FAST' },
-  opus: { id: 'claude-opus-5-5', label: 'OPUS 5.5', speed: 'SLOW' },
+  sonnet: { id: 'claude-sonnet-5-6', label: 'SONNET 5.6', speed: 'FAST' },
+  opus: { id: 'claude-opus-5-6', label: 'OPUS 5.6', speed: 'SLOW' },
 } as const
 export type ModelName = keyof typeof MODELS | ProviderModel
 // What /model and the header show of a model. A provider's: its own id.
@@ -118,7 +118,7 @@ export type Effort = (typeof EFFORTS)[number]
 // effort: the default for roles whose effort matters. Summary and rerank have none (removed again 2026-12-13): one short
 // step with a one-line or one-array answer, low effort changed nothing (1.97 vs 1.98 s), and the rerank test ran without.
 export const ROLES = {
-  // Opus 5.5 at medium, like Claude Code's default (the user, 2026-12-16; was Sonnet high).
+  // Opus at medium, like Claude Code's default (the user, 2026-12-16; was Sonnet high; Opus 5.6 since 2026-12-26).
   main: { label: 'MAIN', choices: ['sonnet', 'opus'], model: 'opus', effort: 'medium' },
   explore: { label: 'EXPLORE', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
   // Haiku: all 3 real asks right (Linear, Outlook, Teams), Sonnet 9–36× the cost and no faster (DECISIONS.md, 2026-12-14).
