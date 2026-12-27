@@ -701,6 +701,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   recalled = relatedTokens(related)
   showStatus()
   row({ kanji: '検索', text: related.length ? `HISTORY  ${related.length} HIT${related.length > 1 ? 'S' : ''}  TOKENS:${recalled}` : 'HISTORY  NONE', ms: Date.now() - searched, pre: true })
+  ui.activity() // the search is done: its row must not go on running while the main model connects (a computer waking takes 30 s, 2026-12-27)
   const sent = message(memory, state, turns, line, related, jobsNote())
   let savedId = 0
   const background = backgroundUse((models, open) => store.addModels(savedId, models, costOf(models), open))

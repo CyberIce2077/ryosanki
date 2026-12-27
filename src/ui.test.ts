@@ -212,6 +212,9 @@ test('the step row switches phase only once the new phase lasts 150 ms', () => {
   s.set(a('running', 'bash'), 1, 220)
   assert.equal(s.get(300).a?.phase, 'thinking') // the flips never show
   assert.equal(s.get(370).a?.phase, 'running')
+  s.reset() // a finished history search: connecting at once, not the old step
+  assert.equal(s.get(371).a, undefined)
+  assert.match(stripVTControlCharacters(workBlock(s.get(371).a, 1, 80)[0]), /接続中 CONNECTING/)
 })
 
 test('printable: text keys type, Backspace (DEL) and control keys don\'t', () => {

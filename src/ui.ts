@@ -632,7 +632,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const askSecret = async (_: string, __: string, ___?: string): Promise<string | undefined> => undefined // piped: nobody to paste
     const askForm = async (_: string, __: Field[], ___: Check): Promise<string[] | undefined> => undefined // piped: nobody to fill it in
     const setDanger = (_: string) => {}
-    return { write: (text: string) => void out.write(unmarked(text)), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, askSecret, askForm, working: (_: string) => {}, showRows: async (_: string, __: (w: number) => string[]) => false, danger: setDanger, choose, activity: (_: Activity, __: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
+    return { write: (text: string) => void out.write(unmarked(text)), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, askSecret, askForm, working: (_: string) => {}, showRows: async (_: string, __: (w: number) => string[]) => false, danger: setDanger, choose, activity: (_?: Activity, __?: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
   }
 
   let header: string[] = [] // lines above the conversation, redrawn when they change (the session id appears)
@@ -1885,6 +1885,6 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   const setCorner = (text: string) => ((corner = text), render())
   const setHeader = (text: string) => ((header = text.replace(/\n$/, '').split('\n')), render()) // like write(): a final \n ends the last line
   // Shown by the next redraw (the timer redraws 10 times a second while responding). n: the live step's number.
-  const setActivity = (a: Activity, n: number) => activity.set(a, n)
+  const setActivity = (a?: Activity, n = 1) => (a ? activity.set(a, n) : activity.reset()) // none: 接続中 CONNECTING until the main model answers
   return { write, recorder: (f: typeof record) => void (record = f), prefill, status: setStatus, corner: setCorner, header: setHeader, close, ask, pickModel, pickSkills, pickMcp, pickComputer, pickMode, pickToggles, askSecret, askForm, working, showRows, danger: setDanger, choose, activity: setActivity, take, send }
 }
