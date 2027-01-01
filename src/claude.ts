@@ -22,6 +22,8 @@ import { HOME } from './home.ts'
 import { addProvider } from './providers.ts'
 import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultMax, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
 import { cap, costOf, known, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
+import { isKnown, readPage, search, type Search } from './web.ts'
+import { addSearch } from './search.ts'
 
 // Who answers: Claude through the Agent SDK, or for a model named provider/id that provider's API (openai.ts), which takes
 // the same call and yields the same messages, so everything below works with either.
@@ -182,7 +184,8 @@ export type Result = { reply: string; final?: string; tools: ToolCall[]; usage?:
 // saveSkills: offer save_skill (someone is there to approve, and it's on in /settings).
 // bypass: approvals are off, so bash is described that way (2026-12-24: the main model avoided curl "because bash needs approval").
 // computer: the Mac tool, offered only while on in /computer; may: an app's access (never: refused, ask: the 提訴 request).
-export type Models = { effort?: Options['effort']; model?: string; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; addProviders?: boolean; moveSlow?: boolean; bypass?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
+// web: the search server, and the user's own words this turn (an address in them opens without asking).
+export type Models = { web?: { search: Search; said: string }; effort?: Options['effort']; model?: string; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; addProviders?: boolean; moveSlow?: boolean; bypass?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
 export type ComputerAccess = { may: (app: string, act: boolean) => 'yes' | 'ask' | 'never'; grant: (app: string, always: boolean) => void; used: (app: string) => void }
 
 // A path inside the project folder, or an error: write and edit stay in the folder Ryosanki started in.
@@ -736,7 +739,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           writeFileSync(full, applyEdits(readFileSync(full, 'utf8'), changes))
           return changes.length > 1 ? `edited (${changes.length} changes)` : 'edited'
         })),
-      tool('bash', `Run a shell command in the project folder (${models.bypass ? 'approvals are off: it runs without asking' : 'the user approves each one, except open with a page, image or document of the project, on its own: open page.html'}). A public web page or API: curl it here, asking for as little as answers the question. Long output is cut to its first and last 50 lines. It has ${BASH_TIMEOUT / 1000} s unless you give a longer timeout (seconds, at most ${BASH_MAX / 1000}); ${models.moveSlow ? 'a command not finished by then is moved to the background and goes on there as a job (the user can move it sooner); to have one stopped after a time, use the timeout command in it' : 'a time-out stops the command and everything it started'}. Anything that may take more than a couple of minutes, or doesn't end on its own, runs in the background: set background and a description (e.g. builds, deploys, test suites, waiting on CI or another service, watchers, servers, conversions): it runs on across turns, you get a job number, read its output or stop it with the job tool, and Ryosanki tells you when it ends. Never send keystrokes or clicks to whatever app is in front (osascript with System Events 'keystroke' or 'key code', cliclick and the like): Ryosanki runs in that terminal, and a key there reaches it (an Esc stops this turn). To drive an app, use the computer tool; its keys go to that app only.`,
+      tool('bash', `Run a shell command in the project folder (${models.bypass ? 'approvals are off: it runs without asking' : 'the user approves each one, except open with a page, image or document of the project, on its own: open page.html'}). ${models.web ? 'A public API: curl it here (to read a web page: fetch)' : 'A public web page or API: curl it here'}, asking for as little as answers the question. Long output is cut to its first and last 50 lines. It has ${BASH_TIMEOUT / 1000} s unless you give a longer timeout (seconds, at most ${BASH_MAX / 1000}); ${models.moveSlow ? 'a command not finished by then is moved to the background and goes on there as a job (the user can move it sooner); to have one stopped after a time, use the timeout command in it' : 'a time-out stops the command and everything it started'}. Anything that may take more than a couple of minutes, or doesn't end on its own, runs in the background: set background and a description (e.g. builds, deploys, test suites, waiting on CI or another service, watchers, servers, conversions): it runs on across turns, you get a job number, read its output or stop it with the job tool, and Ryosanki tells you when it ends. Never send keystrokes or clicks to whatever app is in front (osascript with System Events 'keystroke' or 'key code', cliclick and the like): Ryosanki runs in that terminal, and a key there reaches it (an Esc stops this turn). To drive an app, use the computer tool; its keys go to that app only.`,
         { command: z.string(), timeout: z.number().int().min(1).max(BASH_MAX / 1000).optional(), background: z.boolean().optional(), description: z.string().optional().describe('with background, and for any command that may take over half a minute: a few words the user sees in the jobs panel, e.g. "Deploy to staging"') },
         wrap('bash', a => a.command, async a => {
           // Said plainly: the main model read "denied" as "hands off this file" and stopped editing it (2026-12-12).
@@ -802,6 +805,19 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
       tool('ask', `Ask the user 1–4 questions while you work, when decisions are theirs to make. Each: 2–4 options (the recommended one first, with '(recommended)' in its label), each with a short description and, when it helps to compare, a preview (code, a layout sketch, a config); multiSelect when several can apply. The user picks, or answers in their own words, may add a note, or cancels (then stop and wait for them). Don't ask what you can decide yourself.`,
         ASK_INPUT,
         wrap('ask', a => a.questions.map(q => q.question).join(' / '), a => askUser(events.choose, a.questions, 'MAIN'))),
+      ...(models.web ? [
+        // The date: without it Qwen4 searched for the year its training ended (2027-01-01). Once a day, so the cache holds.
+        tool('search', `Today is ${new Date().toLocaleDateString('sv')}. Search the web. Returns the top results: title, address, a short text. No approval needed. Use it for what you can't know or don't recognize (news, prices, newest versions, a name, a meme or a phrase) instead of guessing; search again with other words when nothing fits. In your answer, give the address of each page you took something from. The query goes to public search engines: nothing private in it.`, { query: z.string().min(1).max(400) },
+          wrap('search', a => a.query, a => search(models.web!.search, a.query, abort.signal))),
+        tool('fetch', "Read one public web page as text, when the search's short texts don't answer the question. Pages a search found or the user gave open at once; any other address asks the user. Long pages come in parts: go on with offset.", { url: z.string(), offset: z.number().int().min(0).optional() },
+          wrap('fetch', a => a.url, async a => {
+            if (!isKnown(a.url, models.web!.said)) {
+              const d = await events.ask('fetch', a.url, undefined, 'MAIN')
+              if (!d.ok) throw new Error(d.why ? `the user declined to open this page and said: "${d.why}". Do what they said instead.` : 'the user declined to open this page. Pages from a search open without asking.')
+            }
+            return readPage(a.url, abort.signal, a.offset)
+          })),
+      ] : []),
       tool('recall', 'Search every past session of every project (keywords + meaning). Returns short hit lines: date, project directory, session, turn, text.', { query: z.string() },
         wrap('recall', a => a.query, a => events.recall(a.query))),
       tool('open', `Open a past turn or a saved tool output in full by its handle ("turn 12", "output 34"${servers.length ? ', or this turn\'s "ops 1"' : ''}), 500 lines at a time; page with offset.`,
@@ -833,6 +849,9 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           start: z.string().optional().describe('command that starts the server there, no password'), wake: z.string().optional().describe('MAC for Wake-on-LAN'),
         },
         wrap('add_provider', a => `${a.ssh ?? 'localhost'}:${a.port}`, a => addProvider(a, detail => events.ask('add_provider', detail, undefined, 'MAIN', true), abort.signal)))] : []),
+      ...(models.addProviders ? [tool('add_search', "Turn on web search (the user can in /search too): install: true puts SearXNG on this computer or one over ssh; without it, adds one that runs already. Asks the user, tests it, saves it. Load the web-search skill first.",
+        { ssh: z.string().optional().describe('ssh name; left out: this computer'), install: z.boolean().optional(), port: z.number().int().min(1).max(65535).optional().describe('of one that runs already, default 8888') },
+        wrap('add_search', a => `${a.install ? 'install on ' : ''}${a.ssh ?? 'this computer'}`, a => addSearch(a, detail => events.ask('add_search', detail, undefined, 'MAIN', true), abort.signal)))] : []),
       tool('update_state', "Replace this session's task state: goal, plan, done, todo. Keep it current.", { text: z.string() },
         wrap('update_state', () => '', a => (events.state(a.text), 'ok'))),
       ...(models.computer ? [tool('computer', "Read and drive a running Mac app through Accessibility, and see its window. action: apps (the running apps and their windows), list (an app's elements: id, role, title, description, value), wait (until an element is there and has stopped moving), screenshot (the app's window, as an image you see), press, right_click (says what menu opened), menu (right-click element, then pick item), type (text into the focused field), key (text: a key or combo like cmd+s, return, escape), menubar (item: a path like 'View > Scientific'), click_status (the app's menu bar icon; then list to see its popup). element: a title or description (steadier) or an id from the latest list (ids change when the window does). Actions wait for their element up to timeout seconds (default 5), so no sleeps are needed. The first use of an app asks the user; an app they refused stays refused: don't work around it.",
@@ -916,7 +935,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         cwd,
         tools: [], // no built-in tools
         mcpServers: { ryosanki: server },
-        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'ops', 'skill', 'save_skill', 'add_provider', 'computer'].map(t => `mcp__ryosanki__${t}`),
+        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'search', 'fetch', 'open', 'update_state', 'update_memory', 'ops', 'skill', 'save_skill', 'add_provider', 'add_search', 'computer'].map(t => `mcp__ryosanki__${t}`),
         strictMcpConfig: true,
         settingSources: [], // ~/.claude/settings.json can't change model, tools or hooks
         // Connectors: ~75k tokens of schemas per step otherwise. Auto memory: Claude Code's MEMORY.md for this

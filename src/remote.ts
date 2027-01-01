@@ -43,6 +43,24 @@ export function sshRun(host: string, command: string, ms = 20_000) {
   })
 }
 
+// A script for sh, there or (without a host) here: every line it prints goes to onLine. Ends with its error's last line.
+export function shScript(host: string | undefined, text: string, onLine: (line: string) => void, signal: AbortSignal) {
+  return new Promise<void>((ok, no) => {
+    const c = host ? spawn(waits.ssh, [...FLAGS(), '--', host, 'sh -s'], { env: ENV() }) : spawn('sh', ['-s'], { env: ENV(), detached: true }) // a group of its own, so stopping it stops what it started
+    const kill = () => { try { host ? c.kill() : process.kill(-c.pid!) } catch {} }
+    const end = (e?: Error) => (children.delete(c), signal.removeEventListener('abort', kill), e ? no(e) : ok())
+    let [out, err] = ['', '']
+    children.add(c)
+    signal.addEventListener('abort', kill)
+    c.stdout.setEncoding('utf8').on('data', d => { const lines = (out + d).split('\n'); out = lines.pop()!; lines.forEach(onLine) })
+    c.stderr.setEncoding('utf8').on('data', d => (err = (err + d).slice(-4000)))
+    c.stdin.on('error', () => {}) // it ended before reading everything: its exit says why
+    c.on('error', end)
+    c.on('close', code => end(signal.aborted ? new Error('stopped') : code === 0 ? undefined : host && code === 255 ? sshError(host, lastLine(err)) : new Error(lastLine(err) || `exit ${code}`)))
+    c.stdin.end(text)
+  })
+}
+
 // The magic packet, to the whole local network: 6 × ff, then the address 16 times.
 export function magicPacket(mac: string) {
   return Buffer.concat([Buffer.alloc(6, 0xff), ...Array.from({ length: 16 }, () => Buffer.from(mac.replace(/[:-]/g, ''), 'hex'))])

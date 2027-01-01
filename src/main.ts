@@ -25,6 +25,8 @@ import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
 import { backgroundUse, SCOPES, statsRows, TABS, tally, TIMES, type View } from './stats.ts'
 import { hitLine, openStore } from './store.ts'
+import { searchScreen } from './search.ts'
+import { loadSearch } from './web.ts'
 import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, TO_MAIN, redrawStats, runtime, stats, bar, blue, clip, echo, echoSaved, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
 // A project is the folder Ryosanki starts in, like Claude Code. Everything (sessions, project memory, task
@@ -541,6 +543,7 @@ const commands: Command[] = [
   { name: '/providers', desc: 'Add local AI, a computer over ssh or a web API, and choose their models', run: () => listProviders(ui) },
   { name: '/skills', desc: 'See and turn on or off the skills the agents use', run: listSkills },
   { name: '/mcp', desc: 'See, add, sign in to and turn on or off the MCP servers', run: listMcp },
+  { name: '/search', desc: 'Set up web search, turn its search engines on or off', run: () => searchScreen(ui) },
   { name: '/permissions', desc: 'Ask before actions or approve everything (bypass), and remove saved approvals', run: permissions },
   { name: '/settings', desc: 'Login (API key or subscription), auto continue and the loop check', run: settings },
   { name: '/computer', desc: 'Let the main model read and drive Mac apps, and which apps', run: computerScreen },
@@ -687,6 +690,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     store.saveTurn(id, project, { user: line, tools: [], reply: '(Ryosanki exited: the turn stopped here.)', steps, usage }, branch)
   }
   process.on('exit', onExit)
+  const web = loadSearch()
   const r = await claudeTurn(
     sent,
     project,
@@ -717,7 +721,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: modelInfo(model).id, effort, ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, moveSlow: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, moveSlow: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), ...(web && !web.off && { web: { search: web, said: asked } }), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   process.off('exit', onExit)

@@ -126,11 +126,11 @@ ryosanki                  # new session in this folder
 ryosanki --resume [id]    # resume a session (the short id from the header works); no id opens a picker
 ```
 
-A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/providers`, `/skills`, `/mcp`, `/permissions`, `/settings`, `/computer`, `/stats`, `/exit`.
+A project is the folder you start `ryosanki` in, like Claude Code. Full screen: the conversation on top, the input pinned to the bottom, the mouse wheel scrolls. `/` opens the command menu: `/model`, `/providers`, `/skills`, `/mcp`, `/search`, `/permissions`, `/settings`, `/computer`, `/stats`, `/exit`.
 
 ### How a message works
 
-Each message is one call: a short fixed system prompt, then the project memory, the task state, one line for each of the up to 15 turns before (the start of your message and the files it changed), past turns the search found (marked as unchecked search results: some may be unrelated or outdated), the last turns and your message. The last turn keeps its tool calls (output cut to 5 + 5 lines); the seven before it list theirs on one line with handles the model can `open`. Claude Code's own tools, settings, MCP servers and claude.ai connectors are off; the model uses Ryosanki's tools: `read`, `grep`, `write` and `edit` (inside the project folder; one edit call can make several changes, all or none), `bash`, `ask` (questions for you, below), `recall` (search every past session), `open` (a past turn or a cut tool output in full), `update_state`, `update_memory`, `skill`, `job` (a background command, below), and two that hand work to a helper model: `ops` (email, chat, issues, the browser — through your MCP servers) and `delegate` (the same in the background, below). `read` shows the model an image file as the image itself (shrunk to 1568 px on macOS). Long output is cut to its start and end before the model sees it; the full output is kept. Esc stops a reply; every turn is saved, a stopped or failed one too. You can keep typing while the model works: Enter queues the message and Ryosanki hands it over right after the next tool finishes.
+Each message is one call: a short fixed system prompt, then the project memory, the task state, one line for each of the up to 15 turns before (the start of your message and the files it changed), past turns the search found (marked as unchecked search results: some may be unrelated or outdated), the last turns and your message. The last turn keeps its tool calls (output cut to 5 + 5 lines); the seven before it list theirs on one line with handles the model can `open`. Claude Code's own tools, settings, MCP servers and claude.ai connectors are off; the model uses Ryosanki's tools: `read`, `grep`, `write` and `edit` (inside the project folder; one edit call can make several changes, all or none), `bash`, `ask` (questions for you, below), `recall` (search every past session), `search` and `fetch` (the web, with a [search server](#web-search) of yours), `open` (a past turn or a cut tool output in full), `update_state`, `update_memory`, `skill`, `job` (a background command, below), and two that hand work to a helper model: `ops` (email, chat, issues, the browser — through your MCP servers) and `delegate` (the same in the background, below). `read` shows the model an image file as the image itself (shrunk to 1568 px on macOS). Long output is cut to its start and end before the model sees it; the full output is kept. Esc stops a reply; every turn is saved, a stopped or failed one too. You can keep typing while the model works: Enter queues the message and Ryosanki hands it over right after the next tool finishes.
 
 While the model works, each step shows in the conversation: the live one with a spinner and its current thinking, finished ones as short rows with how long they took (`✓ 第弐段 解析 READ src/config.ts  0.1 s`, `✓ 第参段 作戦 OPS browser: …`).
 
@@ -247,6 +247,20 @@ Search is hybrid: keywords (SQLite FTS5) and meaning (a small local embedding mo
 
 Orange on black, with EVA-02 red for what's live. The line under the input starts with Ryosanki's state (`待機` standby, `審議中` and a running timer while responding); right-aligned above the input, `SYNC` shows how much of the history the next call doesn't have to resend. Errors carry a `警告` (warning) badge. Drag to select text (double-click for a word, triple-click for a line); letting go copies it. A long paste shows as `[Pasted text #1 +7 lines]`; click it in the conversation to see the text. In the input, Ctrl+V pastes the clipboard, images included, ↑/↓ step through earlier messages, Shift+Enter starts a new line. Exiting brings the terminal back exactly as it was.
 
+### Web search
+
+Off until you have a search server of your own: [SearXNG](https://github.com/searxng/searxng), which asks several search engines at once, free and without an API key. `/search` sets it up:
+
+- **ON THIS COMPUTER** or **ON ANOTHER COMPUTER** (over ssh, best if it's always on) installs it: about 250 MB in `~/.ryosanki/searxng`, macOS or Linux, no admin password. It starts with the computer and only answers that computer; Ryosanki opens the ssh tunnel itself. If a step fails, LET THE AI FIX IT hands it to the main model.
+- **I HAVE ONE** adds a server that runs already. Its JSON answers have to be on: `search: formats: [html, json]` in its `settings.yml`.
+- **LET THE AI DO IT**, or say `set up web search for me` to the main model.
+
+Afterwards `/search` shows which search engines answer and which block you for a while. Space turns one on or off, Enter tries it; on SERVER, Space turns search off and Enter tests, forgets or uninstalls it.
+
+The main model then has two more tools, whichever model it is. `search` returns titles, addresses and short texts, and runs without asking. `fetch` reads one page as text: pages a search found or you gave open at once, any other address asks you first, and addresses in your own network are refused. Your queries go to the search engines from your server's internet address; they block it for a while when it asks too often, so turn on more than one engine.
+
+The file behind the screen is `~/.ryosanki/search.json`: `{ "url": "http://localhost:8888" }`, or `{ "ssh": { "host": "gpu-box", "port": 8888 } }`.
+
 ## Update
 
 In the folder you cloned:
@@ -258,6 +272,8 @@ npm run build
 ```
 
 ## Uninstall
+
+If `/search` installed SearXNG, uninstall it there first (Enter on SERVER).
 
 ```sh
 npm rm -g ryosanki

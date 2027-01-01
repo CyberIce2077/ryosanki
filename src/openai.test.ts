@@ -241,6 +241,24 @@ const mail = {
 } as unknown as Parameters<typeof fromConn>[0]
 const mailOps = (model: string): Models['ops'] => ({ servers: [fromConn(mail)], model, effort: 'low' })
 
+test('search runs without asking; fetch asks for an address nobody gave; neither is there without a search server', async () => {
+  const no = { ask: async (name: string, detail: string) => (log.push(`${name} ${detail}`), { ok: false }) }
+  const log: string[] = []
+  const web = (said: string): Models['web'] => ({ search: { problem: 'search.json is broken' }, said })
+  script = [use('search', { query: 'x' }), use('fetch', { url: 'http://127.0.0.1:1/a?key=1' }), use('fetch', { url: 'http://127.0.0.1:1/b' }), say('done')]
+  const r = await turn({ web: web('read http://127.0.0.1:1/b') }, no)
+  assert.equal(r.reply, 'done')
+  assert.ok(asked.at(-1)!.body.tools.some((t: Json) => t.function.name === 'search'))
+  assert.deepEqual(log, ['fetch http://127.0.0.1:1/a?key=1'])
+  const [found, other, given] = results(3)
+  assert.match(found, /search\.json is broken/)
+  assert.match(other, /the user declined to open this page/)
+  assert.match(given, /not a public address/) // opened without asking, and still never the user's own network
+  script = [say('hi')]
+  await turn()
+  assert.ok(!asked.at(-1)!.body.tools.some((t: Json) => ['search', 'fetch'].includes(t.function.name)))
+})
+
 test('ops runs on a provider too', async () => {
   script = [
     use('ops', { task: 'mail', servers: ['mail'] }), use('mcp__mail__list_mail', {}), use('mcp__mail__send_mail', { to: 'a' }), say('sent it'),
