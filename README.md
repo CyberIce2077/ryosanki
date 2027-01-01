@@ -24,7 +24,7 @@ Other coding agents resend the whole conversation on every call. The session fil
 - **Nothing is forgotten.** The full history stays on disk word for word. Past turns that matter to your message are found and sent with it, and the model can search every past session (keywords and meaning, with a small local embedding model) for what was decided weeks ago.
 - **Small calls.** By the tenth message of a session, Ryosanki's calls were about 7× smaller than Claude Code's (see below).
 - **Long tasks hand over instead of compacting.** When one turn's work nears the window, the model saves its progress and Ryosanki carries on in a fresh turn by itself.
-- **Helper models do the side work.** Exploring the code, email and issues through your MCP servers: each in its own small context, handing back a short answer, so a 30k-token inbox never reaches the main model.
+- **Helper models do the side work.** Email, issues and the browser through your MCP servers: each in its own small context, handing back a short answer, so a 30k-token inbox never reaches the main model.
 
 ## Measured against Claude Code
 
@@ -136,19 +136,18 @@ While the model works, each step shows in the conversation: the live one with a 
 
 ### The main model and its helpers
 
-`/model` picks the model and the effort for each of three roles:
+`/model` picks the model and the effort for each of two roles:
 
 | Role | Default | What it does | When it runs |
 | --- | --- | --- | --- |
 | MAIN | Opus 5.6, medium | Talks to you, plans, edits the code, runs commands. The only role that changes code. | Every message |
-| EXPLORE | Haiku, low | Reads and searches the project's files, nothing else; answers with file and line references. | When the main model wants to find or understand code |
 | OPS | Haiku, low | Works with your MCP servers: email, chat, issues, the browser. Reading is free; sending or changing anything asks you first, unless you turned approvals off. | When the main model needs a connected service |
 
-Background helpers are EXPLORE or OPS running while the main model goes on.
+Background helpers are OPS running while the main model goes on.
 
 - **MAIN:** Opus for hard work, Sonnet for cheaper and faster work, or a [model of your own](#other-providers).
-- **The others:** Haiku is enough. In a small test of OPS, Sonnet gave the same answers at 9 to 36 times the cost.
-- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set all three roles to its model.
+- **OPS:** Haiku is enough. In a small test of OPS, Sonnet gave the same answers at 9 to 36 times the cost.
+- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set both roles to its model.
 
 A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
 
@@ -216,7 +215,7 @@ Ryosanki never compacts. Near a turn's limits (step 90 of 100, or 75% of the con
 
 A shell command has 2 minutes (the model can ask for up to 10); one that isn't done by then moves to the background and keeps running, and Ctrl+B moves it there sooner (after 2 seconds the command's row says so). Esc stops it and everything it started. Anything longer, or that never ends on its own (a build, a deploy, waiting on CI, a watcher, a server), runs as a background job: it keeps going across turns, `監視 BACKGROUND:1 RUNNING ↓` shows on the line under the input, ↓ on an empty input opens the jobs panel while something runs (live output, X stops one), the chat gets a line for every change (`監視 JOB 1:STARTED`, `ENDED`, `FAILED`, …), and when a job ends Ryosanki tells the model and gives it the end of the output, starting a turn if it's idle (`監視 JOB 1:ENDED … → MAIN`); what you're typing stays in the input. Exiting with jobs running asks whether to stop them, leave them running (the next Ryosanki in that folder picks them up again) or stay.
 
-Side work that takes a while (research across the code, going through issues or a mailbox) can go to a background helper the same way: up to 3 run at once, more wait their turn, they show in the same panel (live steps and tokens, X stops one) with `監視 HELPER 1:STARTED` / `ENDED` lines, and the helper's answer comes back to the model as a new message. Helpers never edit code.
+Side work that takes a while (going through issues or a mailbox) can go to a background helper the same way: up to 3 run at once, more wait their turn, they show in the same panel (live steps and tokens, X stops one) with `監視 HELPER 1:STARTED` / `ENDED` lines, and the helper's answer comes back to the model as a new message. Helpers never edit code.
 
 ### Asking you
 
@@ -234,7 +233,7 @@ On macOS the main model can read and drive running apps (list their elements, pr
 
 ### Skills
 
-`SKILL.md` files, like Claude Code's, with Ryosanki's fields: `agents` (main, ops, explore), `always` (in every call, or loaded when it fits), `denied-tools` (blocked in code) and `allowed-tools` (no approval). The built-in job descriptions are skills too (`skills/`); yours go in `~/.ryosanki/skills` or a project's `.ryosanki/skills`. `/skills` lists them with what they cost per call and turns them on or off.
+`SKILL.md` files, like Claude Code's, with Ryosanki's fields: `agents` (main, ops), `always` (in every call, or loaded when it fits), `denied-tools` (blocked in code) and `allowed-tools` (no approval). The built-in job descriptions are skills too (`skills/`); yours go in `~/.ryosanki/skills` or a project's `.ryosanki/skills`. `/skills` lists them with what they cost per call and turns them on or off.
 
 The main model can write skills too: after work that took several attempts, a correction from you or a workflow worth repeating, it proposes one, or an improvement to one of yours. You see the whole text (for an improvement, what changes) and approve it, in bypass too, because a skill outlives the session. It can't give itself tool rules or an always-on skill, replace a built-in one or change your frontmatter. `/settings` → `WRITE SKILLS` turns it off.
 
