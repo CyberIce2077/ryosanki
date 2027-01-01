@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
 import assert from 'node:assert/strict'
-import { bar, boxRows, cells, clock, expand, headline, highlight, historyLabel, jobBadge, kn, marked, mcpMark, revealed, unmarked, redrawStats, runtime, stats, inputSpan, jumpLabel, lineAt, lineMove, markdown, missingBlanks, numeral, pill, printable, renderMarkdown, requestRows, selectedText, settler, stepRow, suggest, took, type Command, wordAt, wordEnd, wordStart, wordWrap, workBlock, wrap } from './ui.ts'
+import { bar, boxRows, cells, clock, expand, headline, highlight, historyLabel, jobBadge, kn, marked, mcpMark, revealed, unmarked, redrawStats, runtime, stats, inputSpan, jumpLabel, layout, lineAt, lineMove, markdown, missingBlanks, numeral, pill, printable, renderMarkdown, requestRows, selectedText, settler, stepRow, suggest, took, type Command, wordAt, wordEnd, wordStart, wordWrap, workBlock, wrap } from './ui.ts'
 import type { Activity } from './claude.ts'
 
 test('wrap with words breaks after a space, keeps the line whole when joined, and still splits what has no space', () => {
@@ -178,6 +178,31 @@ test('markdown (M4): bold, code chips, panel headings, code blocks behind a gutt
   for (const s of ['2 * 3 * 4', '2*3*4', '*.ts and *.js', 'src/*.ts, lib/*.js', '* item one', '`*a*` and `**b**`', 'an open *star']) assert.equal(plain(md.line(s)), s)
   assert.equal(plain(renderMarkdown('# Hi\n```\na\n```\nb')), '▍HI\n  │ a\nb')
   assert.equal(plain(historyLabel(9, 12)), '履歴 HISTORY 9/12 (↑↓)')
+})
+
+test('markdown tables: a box with its columns lined up, wrapped inside the cells when too wide', () => {
+  const draw = (text: string, w = 80) => layout(renderMarkdown(text).split('\n'), w).map(r => stripVTControlCharacters(r.row))
+  assert.deepEqual(draw('Hi\n| Role | N |\n|:---|---:|\n| **OPS** | 4 |\n| 検索 ✅ | 120 |\nend'), [
+    'Hi',
+    '┌─────────┬─────┐',
+    '│ Role    │   N │',
+    '├─────────┼─────┤',
+    '│ OPS     │   4 │',
+    '│ 検索 ✅ │ 120 │',
+    '└─────────┴─────┘',
+    'end',
+  ])
+  const wide = draw('| Role | Result |\n|---|---|\n| OPS | Not passed: 20 of 27 jobs at best |\n| SUMMARY | ok |', 30)
+  assert.ok(wide.every(r => cells(r) === cells(wide[0]) && cells(r) <= 30), wide.join('\n'))
+  assert.equal(wide.filter(r => r.startsWith('├')).length, 2) // wrapped: a line between the rows too
+  assert.ok(draw('| a | b |\n|---|---|\n| `x \\| y` | 1 | extra |').some(r => r.includes('`x | y` │ 1 │ extra'))) // an escaped | is text; no cell is lost
+  assert.deepEqual(draw('| not a table'), ['| not a table'])
+  assert.deepEqual(draw('```\n| a |\n|---|\n```'), ['  │ | a |', '  │ |---|']) // in a code block: as written
+  assert.deepEqual(draw('| a | b | c |\n|---|---|---|', 12), ['| a | b | c ', '|', '|---|---|---', '|']) // no room for a box
+  // still streaming: the row being written is already in the box
+  const md = markdown()
+  const live = layout([md.line('| a | b |')!, md.line('|---|---|')!, md.peek('| lon')], 80).map(r => stripVTControlCharacters(r.row))
+  assert.deepEqual(live, ['┌─────┬───┐', '│ a   │ b │', '├─────┼───┤', '│ lon │   │', '└─────┴───┘'])
 })
 
 test('a multi-line request is split at newlines, tabs made spaces, and capped with its end kept', () => {

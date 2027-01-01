@@ -6,7 +6,7 @@ import { emitKeypressEvents } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { styleText } from 'node:util'
 import type { SessionRow } from './store.ts'
-import { cells, eva02, feed, numeral, orange, orangeDim, printable, telemetry, wrap } from './ui.ts'
+import { cells, eva02, feed, layout, numeral, orange, orangeDim, printable, telemetry } from './ui.ts'
 
 // The index in text under a click col cells after its start (past the end: the end).
 export function textIndex(text: string, col: number) {
@@ -121,7 +121,7 @@ export function pickSession(o: PickerOptions): Promise<SessionRow | undefined> {
 
     if (mode === 'preview') {
       const r = list[sel]
-      const body = `${titleCard(r, w)}\n\n${o.preview(r)}`.split('\n').flatMap(l => wrap(l, w, true))
+      const body = layout(`${titleCard(r, w)}\n\n${o.preview(r)}`.split('\n'), w).map(r => r.row)
       const space = Math.max(1, h - 3)
       scroll = Math.min(scroll, Math.max(0, body.length - space))
       const end = body.length - scroll

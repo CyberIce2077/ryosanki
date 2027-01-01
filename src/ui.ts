@@ -121,7 +121,10 @@ export const suggest = (input: string, commands: Command[]) =>
 // East Asian wide and fullwidth characters (kanji, kana, hangul) and most emoji take 2 terminal cells.
 // ponytail: main ranges only, not the full Unicode width table; add ranges when something misaligns
 const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u
-const width1 = (ch: string) => (WIDE.test(ch) ? 2 : 1)
+// ✅ ❌ 🚀 and the other characters drawn as emoji by default (2027-01-01: they moved a table's border). Not the flag
+// letters: two of them make one flag of 2 cells.
+const EMOJI = /(?![\u{1f1e6}-\u{1f1ff}])\p{Emoji_Presentation}/u
+const width1 = (ch: string) => (WIDE.test(ch) || EMOJI.test(ch) ? 2 : 1)
 // Terminal cells a string takes on screen.
 export const cells = (s: string) => [...stripVTControlCharacters(s)].reduce((n, ch) => n + width1(ch), 0)
 
@@ -573,25 +576,28 @@ export function jumpLabel(unseen: number) {
   return unseen ? `${onBlue(' 受信 ')} ${blue(`${unseen} NEW LINE${unseen === 1 ? '' : 'S'}`)} ${back}` : `${orange('最下部')} ${back}`
 }
 
+const chip = (s: string) => (colors ? `\x1b[48;5;236m ${s} \x1b[49m` : `\`${s}\``)
+// *italic* only around words: not 2 * 3, *.ts, src/*.js or a "* " list item. Code is set aside first, its stars stay.
+const italic = (s: string) => s.replace(/(?<![\p{L}\p{N}*/\\])\*(?=[\p{L}\p{N}"'“‘(\0\x1b])([^*]*[^*\s])\*(?![\p{L}\p{N}*])/gu, (_, i: string) => styleText('italic', i))
+const inline = (s: string) => {
+  const code: string[] = []
+  const bold = s
+    .replace(/`([^`]+)`/g, (_, c: string) => `\0${code.push(chip(c)) - 1}\0`)
+    .replace(/\*\*(\*?.+?\*?)\*\*(?!\*)/g, (_, b: string) => styleText('bold', italic(b))) // its own first: ***both***
+  return italic(bold).replace(/\0(\d+)\0/g, (_, n: string) => code[Number(n)])
+}
+
 // The main model's markdown, styled (design M4, 2026-12-12): **bold** bold, *this* italic (2026-12-27), `code` on a dark grey chip, headings as a
 // panel title (dim orange ▍ + bold caps), code blocks behind a dim orange gutter in light grey; the ``` fences
 // themselves are hidden. Line by line, because replies stream: line() styles a finished line (null = hide it)
 // and keeps track of code blocks; peek() styles the line still streaming without changing that.
+// A table's rows are only marked here: its column widths need all of them and the window's width, so layout() draws it.
 export function markdown() {
   let block = false
-  const chip = (s: string) => (colors ? `\x1b[48;5;236m ${s} \x1b[49m` : `\`${s}\``)
   const grey = (s: string) => (colors ? `\x1b[38;5;250m${s}\x1b[39m` : s)
-  // *italic* only around words: not 2 * 3, *.ts, src/*.js or a "* " list item. Code is set aside first, its stars stay.
-  const italic = (s: string) => s.replace(/(?<![\p{L}\p{N}*/\\])\*(?=[\p{L}\p{N}"'“‘(\0\x1b])([^*]*[^*\s])\*(?![\p{L}\p{N}*])/gu, (_, i: string) => styleText('italic', i))
-  const inline = (s: string) => {
-    const code: string[] = []
-    const bold = s
-      .replace(/`([^`]+)`/g, (_, c: string) => `\0${code.push(chip(c)) - 1}\0`)
-      .replace(/\*\*(\*?.+?\*?)\*\*(?!\*)/g, (_, b: string) => styleText('bold', italic(b))) // its own first: ***both***
-    return italic(bold).replace(/\0(\d+)\0/g, (_, n: string) => code[Number(n)])
-  }
   const style = (raw: string) => {
     if (block) return `  ${orangeDim('│')} ${grey(raw)}`
+    if (/^\s*\|/.test(raw)) return TABLE + raw
     const h = raw.match(/^#{1,6}\s+(.*)/)
     return h ? `${orangeDim('▍')}${styleText('bold', h[1].toUpperCase())}` : inline(raw)
   }
@@ -602,7 +608,63 @@ export function markdown() {
   }
 }
 
-// A whole reply, styled (resumed sessions, the picker's preview).
+// Markdown tables (2027-01-01): a box with its columns lined up. A line starting with | is kept as written behind this
+// mark, and drawn at every render, so a table still streaming grows and a resized window lays it out again.
+const TABLE = '\x1b]ryosanki-table;'
+const DIVIDER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-*:?\s*)*$/ // |---|:-:|, also while it streams
+const tableCells = (raw: string) => raw.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|').replace(/\t/g, ' '))
+
+// A table in rows of at most w cells: header, divider, then its rows, as written. Too wide: the widest columns get
+// narrower and their text wraps, with a line between the rows. undefined: not even 3 cells a column.
+function tableRows(raws: string[], w: number): string[] | undefined {
+  const [head, divider, ...rest] = raws.map(tableCells)
+  const all = [head, ...rest.filter(r => r.length > 1 || r[0])] // a lone | is a row that just began streaming
+  const n = Math.max(...all.map(r => r.length)) // a row with more cells than the header keeps them
+  let left = w - 3 * n - 1 // without the borders and the space on both sides of each cell
+  if (left < 3 * n) return
+  const styled = all.map((r, i) => Array.from({ length: n }, (_, c) => (r[c] ?? '').split(/<br\s*\/?>/i).map(t => (i || !t ? inline(t) : styleText('bold', inline(t))))))
+  const widths = Array.from({ length: n }, (_, c) => Math.max(1, ...styled.flatMap(r => r[c].map(cells))))
+  // Narrowest first: each column takes what it needs, at most an equal share of what is left.
+  for (const [i, c] of widths.map((_, c) => c).sort((a, b) => widths[a] - widths[b]).entries()) left -= widths[c] = Math.min(widths[c], Math.floor(left / (n - i)))
+  const rule = (l: string, m: string, r: string) => orangeDim(l + widths.map(x => '─'.repeat(x + 2)).join(m) + r)
+  const side = orangeDim('│')
+  const pad = (s: string, c: number) => {
+    const gap = Math.max(0, widths[c] - cells(s))
+    const d = divider[c] ?? ''
+    const before = !d.endsWith(':') ? 0 : d.startsWith(':') ? Math.floor(gap / 2) : gap
+    return ' '.repeat(before) + s + (s.includes('\x1b') ? '\x1b[0m' : '') + ' '.repeat(gap - before) // reset: a style cut by the wrap ends with its row
+  }
+  const drawn = styled.map(r => {
+    const cols = r.map((c, i) => c.flatMap(t => wrap(t, widths[i], true)))
+    return Array.from({ length: Math.max(...cols.map(c => c.length)) }, (_, y) => `${side} ${cols.map((c, i) => pad(c[y] ?? '', i)).join(` ${side} `)} ${side}`)
+  })
+  const between = drawn.slice(1).some(r => r.length > 1) ? [rule('├', '┼', '┤')] : []
+  return [rule('┌', '┬', '┐'), ...drawn[0], ...drawn.slice(1).flatMap((r, i) => [...(i ? between : [rule('├', '┼', '┤')]), ...r]), rule('└', '┴', '┘')]
+}
+
+// The conversation's lines in rows of w cells. at: the line a row comes from; cont: it continues the row above.
+export function layout(lines: string[], w: number) {
+  const rows: { row: string; cont: boolean; at: number }[] = []
+  const isRow = (i: number) => lines[i]?.startsWith(TABLE)
+  const raw = (i: number) => lines[i].slice(TABLE.length)
+  for (let i = 0; i < lines.length; i++) {
+    if (isRow(i) && isRow(i + 1) && DIVIDER.test(raw(i + 1))) {
+      let end = i + 2
+      while (isRow(end)) end++
+      const table = tableRows(Array.from({ length: end - i }, (_, k) => raw(i + k)), w)
+      if (table) {
+        for (const row of table) rows.push({ row, cont: false, at: i })
+        i = end - 1
+        continue
+      }
+    }
+    for (const seg of (isRow(i) ? inline(raw(i)) : lines[i]).split('\n')) // a revealed paste has lines of its own
+      for (const [k, row] of wrap(seg, w, true).entries()) rows.push({ row, cont: k > 0, at: i })
+  }
+  return rows
+}
+
+// A whole reply, styled (resumed sessions, the picker's preview); layout() draws its tables.
 export const renderMarkdown = (text: string) => {
   const md = markdown()
   return text.split('\n').flatMap(l => md.line(l) ?? []).join('\n')
@@ -640,7 +702,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const askSecret = async (_: string, __: string, ___?: string): Promise<string | undefined> => undefined // piped: nobody to paste
     const askForm = async (_: string, __: Field[], ___: Check): Promise<string[] | undefined> => undefined // piped: nobody to fill it in
     const setDanger = (_: string) => {}
-    return { write: (text: string) => void out.write(unmarked(text)), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, askSecret, askForm, working: (_: string) => {}, showRows: async (_: string, __: (w: number) => string[]) => false, danger: setDanger, choose, activity: (_?: Activity, __?: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
+    return { write: (text: string) => void out.write(unmarked(text).replaceAll(TABLE, '')), recorder: (_: ((text: string, claude: boolean) => void) | undefined) => {}, prefill: (_: string) => {}, status: (_: string) => {}, corner: (_: string) => {}, header: printOnce, close: () => process.exit(0), ask, pickModel, pickSkills, pickMcp, pickComputer: async (_: () => ComputerView, __: (key: string, what: 'toggle' | 'enter' | number) => string | undefined) => false, pickMode, pickToggles, askSecret, askForm, working: (_: string) => {}, showRows: async (_: string, __: (w: number) => string[]) => false, danger: setDanger, choose, activity: (_?: Activity, __?: number) => {}, take: () => [] as { line: string; shown: string; full: string; images: Image[] }[], send: (_: string) => {} }
   }
 
   let header: string[] = [] // lines above the conversation, redrawn when they change (the session id appears)
@@ -740,9 +802,8 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const waiting = queue.flatMap(q => q.split('\n').map((l, i) => styleText('dim', `${i ? ' ' : '❯'} ${l}`)))
     const src: number[] = [] // each conversation row's index in lines (-1: not one of them)
     const shown = lines.map((l, i) => (revealing.has(i) ? revealed(marks.get(i)!) : l))
-    for (const [j, l] of [...header, ...shown, ...(pending ? [pendingMd ? md.peek(pending) : pending] : []), ...(work.length ? ['', ...work] : []), ...(waiting.length ? ['', ...waiting] : [])].entries())
-      for (const seg of l.split('\n')) // a revealed paste has lines of its own
-        for (const [i, r] of wrap(seg, w, true).entries()) body.push(r), cont.push(i > 0), src.push(j - header.length < lines.length ? j - header.length : -1)
+    for (const r of layout([...header, ...shown, ...(pending ? [pendingMd ? md.peek(pending) : pending] : []), ...(work.length ? ['', ...work] : []), ...(waiting.length ? ['', ...waiting] : [])], w))
+      body.push(r.row), cont.push(r.cont), src.push(r.at - header.length < lines.length ? r.at - header.length : -1)
     // At least two blank rows under whatever is last (a reply's meter, a resumed transcript, the live step), so it
     // never touches the clipboard / sync line (asked for 2026-12-12).
     for (let i = missingBlanks(body); i > 0; i--) body.push(''), cont.push(false), src.push(-1)
