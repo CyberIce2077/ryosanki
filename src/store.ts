@@ -2,6 +2,7 @@
 // Each turn is one transaction (crash-safe, no rewriting), tool output is kept in full under an id
 // (the "handle" the model will page through), and a full-text index makes everything searchable.
 import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters } from 'node:util'
@@ -15,8 +16,10 @@ export type SessionRow = { id: string; project: string; branch: string | null; t
 // id: the turn's handle (`open turn <id>`); turn: its number in the session.
 export type Hit = { id: number; project: string; session: string; turn: number; date: string; title: string; snippet: string }
 
-// One short line per hit (~30 tokens), what the model reads when choosing which turn to open.
-export const hitLine = (h: Hit) => `${h.date} · "${h.title.length > 40 ? h.title.slice(0, 39) + '…' : h.title}" · turn ${h.id} · ${h.snippet.replace(/\s+/g, ' ')}`
+// One short line per hit (~30 tokens), what the model reads when choosing which turn to open. With the project's
+// directory: recall searches every project, and a small model took other projects' turns for this one's (2027-01-01). here: the
+// project the model is in, marked, since nothing else tells the model its directory.
+export const hitLine = (h: Hit, here: string) => `${h.date} · ${h.project === here ? 'this project, ' : ''}${h.project.startsWith(homedir() + '/') ? '~' + h.project.slice(homedir().length) : h.project} · "${h.title.length > 40 ? h.title.slice(0, 39) + '…' : h.title}" · turn ${h.id} · ${h.snippet.replace(/\s+/g, ' ')}`
 
 // Automatic retrieval's relevance gate without a model (test round 2026-12-12, DECISIONS.md): a turn is a
 // candidate when its best cosine + 0.01 × its bm25 passes the cut. Scores per turn (the FTS row is the whole turn).

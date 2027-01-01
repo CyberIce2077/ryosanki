@@ -802,7 +802,7 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
       tool('ask', `Ask the user 1–4 questions while you work, when decisions are theirs to make. Each: 2–4 options (the recommended one first, with '(recommended)' in its label), each with a short description and, when it helps to compare, a preview (code, a layout sketch, a config); multiSelect when several can apply. The user picks, or answers in their own words, may add a note, or cancels (then stop and wait for them). Don't ask what you can decide yourself.`,
         ASK_INPUT,
         wrap('ask', a => a.questions.map(q => q.question).join(' / '), a => askUser(events.choose, a.questions, 'MAIN'))),
-      tool('recall', 'Search every past session of every project (keywords + meaning). Returns short hit lines.', { query: z.string() },
+      tool('recall', 'Search every past session of every project (keywords + meaning). Returns short hit lines: date, project directory, session, turn, text.', { query: z.string() },
         wrap('recall', a => a.query, a => events.recall(a.query))),
       tool('open', `Open a past turn or a saved tool output in full by its handle ("turn 12", "output 34"${servers.length ? ', or this turn\'s "ops 1"' : ''}), 500 lines at a time; page with offset.`,
         { handle: z.string(), offset: z.number().int().min(0).optional() },

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { Turn } from './context.ts'
 import { GATE, hitLine, openStore } from './store.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { moveOld } from './home.ts'
 
@@ -80,10 +80,12 @@ test('search matches word forms and returns short lines with date and session ti
 
   const [hit] = store.search('redirect')
   assert.equal(hit.turn, 1)
-  assert.equal(hitLine(hit), `${new Date().toISOString().slice(0, 10)} · "fix the login" · turn 1 · ${hit.snippet.replace(/\s+/g, ' ')}`)
+  assert.equal(hitLine(hit, '/elsewhere'), `${new Date().toISOString().slice(0, 10)} · ${hit.project} · "fix the login" · turn 1 · ${hit.snippet.replace(/\s+/g, ' ')}`)
+  assert.equal(hitLine(hit, hit.project).split(' · ')[1], `this project, ${hit.project}`)
+  assert.equal(hitLine({ ...hit, project: join(homedir(), 'work/app') }, '').split(' · ')[1], '~/work/app')
   assert.match(hit.snippet, /\[redirects\]/)
-  assert.ok(!hitLine({ ...hit, snippet: 'a\nb' }).includes('\n')) // always one line
-  assert.equal(hitLine({ ...hit, title: 'x'.repeat(50) }).split(' · ')[1], `"${'x'.repeat(39)}…"`)
+  assert.ok(!hitLine({ ...hit, snippet: 'a\nb' }, '').includes('\n')) // always one line
+  assert.equal(hitLine({ ...hit, title: 'x'.repeat(50) }, '').split(' · ')[2], `"${'x'.repeat(39)}…"`)
 })
 
 test('turns get embedded once, newest first, and hybrid search finds by keyword or by meaning', () => {

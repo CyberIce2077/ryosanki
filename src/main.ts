@@ -624,7 +624,7 @@ async function recall(query: string) {
   ui.status(blue('searching…'))
   const vector = vectors ? (await embed([query], true).catch(() => []))[0] : undefined
   showStatus()
-  return store.search(query, undefined, 10, vector).map(hitLine).join('\n') || '(no matches)'
+  return store.search(query, undefined, 10, vector).map(h => hitLine(h, project)).join('\n') || '(no matches)'
 }
 
 let abort: AbortController | undefined // the running turn; Esc aborts it
