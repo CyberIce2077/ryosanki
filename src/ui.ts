@@ -1,7 +1,7 @@
 // Full-screen terminal UI like Claude Code's: the alternate screen (so exiting restores the terminal
 // exactly as it was), the conversation on top, the input pinned to the bottom, the mouse wheel scrolling
 // the conversation, mouse selection that copies on release, and "/" opening a command menu above the input.
-import { leaveJobs, listJobs, sendingKeys, stopJob, type JobView } from './jobs.ts'
+import { canMove, leaveJobs, listJobs, moveToBackground, sendingKeys, stopJob, type JobView } from './jobs.ts'
 import { listTasks, stopTask, type TaskView } from './tasks.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
@@ -841,7 +841,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     if (tableRows) moding!.at = Math.max(0, Math.min(moding!.at, tableRows.length - room))
     // State badge first, like Claude Code's mode: 待機 (standby) idle, a blue 審議中 (deliberating) while responding.
     const held = screenOpen() && !asking && !questioning && boxes.length ? boxes[0].what : undefined // W-B
-    const hint = held ? `${held.kind === '提訴' ? 'awaiting decision' : 'awaiting your answer'} · esc closes ${screenName()} and opens the ${held.kind === '提訴' ? 'request' : 'question'}` : asking || exiting ? 'awaiting decision' : questioning ? 'awaiting your answer' : busy && sendingKeys() ? 'holding back keys · ctrl+c to interrupt' : `responding…${queue.length ? ` · ${queue.length} queued for the next step, ↑ to edit` : ''} · ${screenOpen() ? 'esc closes this screen' : 'esc to interrupt'}`
+    const hint = held ? `${held.kind === '提訴' ? 'awaiting decision' : 'awaiting your answer'} · esc closes ${screenName()} and opens the ${held.kind === '提訴' ? 'request' : 'question'}` : asking || exiting ? 'awaiting decision' : questioning ? 'awaiting your answer' : busy && sendingKeys() ? 'holding back keys · ctrl+c to interrupt' : `responding…${queue.length ? ` · ${queue.length} queued for the next step, ↑ to edit` : ''} · ${screenOpen() ? 'esc closes this screen' : 'esc to interrupt'}${canMove() ? ' · ctrl+b to run in background' : ''}`
     const state = moding?.form?.busy ? `${onBlue(' 審議中 ')} ${styleText('dim', `${moding.form.busy} · esc to cancel`)}` : busy ? `${onBlue(' 審議中 ')} ${styleText('bold', eva02(clock(Date.now() - busySince)))} ${styleText('dim', hint)}` : `${orangeDim(' 待機 ')} ${styleText('dim', exiting ? 'awaiting decision' : exitArmed ? 'Press Ctrl-C again to exit' : picking ? 'choose a model' : skilling ? skillFooter(skilling) : mcping && !moding ? (mcping.working ?? (mcping.look?.footer ?? mcpFooter)(mcping.rows)) : computing ? (computing.note ?? computing.view().footer) : tableRows && tableRows.length > room ? `ROWS ${moding!.at + 1}–${moding!.at + room} OF ${tableRows.length}` : 'standby · / for commands')}`
     if (asking) {
       // The permission prompt takes the input box's place, between double rules (docs/DESIGN.md).
@@ -1459,6 +1459,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     if (key.ctrl && key.name === 'c') return ctrlC()
     if (busy && sendingKeys()) return void (heldBack++, render()) // the 警告 KEYS box: the model's keys may land here
     if (key.ctrl && key.name === 'v' && !asking && !questioning) return void pasteClipboard() // asked for: paste, images too, like Claude Code
+    if (key.ctrl && key.name === 'b') return moveToBackground() // asked for (2027-01-01), like Claude Code: the running command goes on as a job
     // Backspace or Delete on a selection inside the input box deletes the selected text, like Claude Code.
     const cut = !asking && !questioning && sel && (key.name === 'backspace' || key.name === 'delete') ? inputSelection() : undefined
     sel = undefined // typing clears the selection, as in Claude Code

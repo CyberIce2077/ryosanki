@@ -5,8 +5,10 @@
 // running across turns; the model reads their new output or stops them with the job tool, and Ryosanki says when one ends.
 // A job writes to a file in ~/.ryosanki/jobs/ (not a pipe to Ryosanki), so it can outlive Ryosanki: at exit the user may leave jobs
 // running (E-A, 2026-12-15), and the next Ryosanki in that folder attaches to them again.
+// Every command writes to such a file from its start (2027-01-01, asked: like Claude Code), so one in the foreground can
+// become a job at any moment: at its time limit, or when the user presses Ctrl+B. Nothing it did is lost.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -15,9 +17,36 @@ import { HOME } from './home.ts'
 export const BASH_TIMEOUT = 120_000 // a command's default time
 export const BASH_MAX = 600_000 // the longest a command may ask for; longer runs go in the background
 const JOB_KEEP = 4 << 20 // a job keeps the last 4 MB of its output (a watcher runs for hours)
+const LOG_MAX = 5 * 2 ** 30 // a command whose log passes 5 GB is stopped, or it would fill the disk (Claude Code's limit)
 
-// stderr joins stdout in the shell, so the output reads in the order it was printed.
-const start = (command: string, cwd: string) => spawn('bash', ['-c', `exec 2>&1\n${command}`], { cwd, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+// Starts a command that writes to its own log (stdout and stderr in one file, so it reads in the order it was printed).
+// The shell saves its exit code next to the log, so it's known even if Ryosanki has gone (trap EXIT also runs on exit N).
+let logs = 0
+function start(command: string, cwd: string) {
+  mkdirSync(dir, { recursive: true })
+  const log = join(dir, `${Date.now()}-${process.pid}-${++logs}.log`)
+  const fd = openSync(log, 'a')
+  const c = spawn('bash', ['-c', `trap 'printf %s $? > "${codeFile(log)}"' EXIT\n${command}`], { cwd, detached: true, stdio: ['ignore', fd, fd] })
+  closeSync(fd)
+  const watch = setInterval(() => {
+    if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) <= LOG_MAX) return
+    clearInterval(watch)
+    appendFileSync(log, '\n[Ryosanki stopped this command: its output passed 5 GB]\n')
+    killGroup(c.pid!)
+  }, 5000)
+  watch.unref()
+  c.on('exit', () => clearInterval(watch))
+  return { c, log }
+}
+const drop = (log: string) => { for (const f of [log, codeFile(log)]) try { rmSync(f, { force: true }) } catch {} }
+// A finished command's whole output; of a huge one its start and its end.
+function readLog(log: string) {
+  const size = statSync(log).size
+  if (size <= 8 * JOB_KEEP) return readFileSync(log, 'utf8')
+  const fd = openSync(log, 'r')
+  const part = (at: number) => { const b = Buffer.alloc(JOB_KEEP); readSync(fd, b, 0, JOB_KEEP, at); return b.toString() }
+  try { return `${part(0)}\n[… ${Math.round((size - 2 * JOB_KEEP) / 2 ** 20)} MB cut …]\n${part(size - JOB_KEEP)}` } finally { closeSync(fd) }
+}
 // The whole group: SIGTERM, then SIGKILL a few seconds later for whatever ignored it.
 function killGroup(pid: number) {
   const kill = (sig: NodeJS.Signals) => { try { process.kill(-pid, sig) } catch {} }
@@ -31,31 +60,64 @@ const ending = (code: number | null, sig: NodeJS.Signals | null) => (code ? `\n[
 export const KEYS_TO_FRONT = /System Events[\s\S]*\b(key code|keystroke)\b|\b(cliclick|xdotool)\b/
 let keying = 0 // such commands running
 export const sendingKeys = () => keying > 0
-// A command in the foreground: its output, with how it ended when not cleanly.
-export const run = (command: string, cwd: string, signal: AbortSignal, ms = BASH_TIMEOUT) =>
+// The commands in the foreground. move: makes one a job (none for a command that sends keys: Ryosanki holds keys back only
+// while it waits for it).
+type Fore = { pid: number; log: string; since: number; move?: () => void }
+const fore = new Set<Fore>()
+// Ctrl+B: every command the main model waits for goes on in the background. The hint shows once one has run 2 s, so short
+// commands don't flash it.
+export const canMove = (after = 2000) => [...fore].some(f => f.move && Date.now() - f.since >= after)
+export const moveToBackground = () => fore.forEach(f => f.move?.())
+// A command in the foreground: its output, with how it ended when not cleanly. move: at its time limit it becomes a
+// background job and goes on, instead of being stopped; what: its title there.
+export const run = (command: string, cwd: string, signal: AbortSignal, ms = BASH_TIMEOUT, { move = false, what }: { move?: boolean; what?: string } = {}) =>
   new Promise<string>(done => {
     const keys = KEYS_TO_FRONT.test(command)
     if (keys) keying++
-    const c = start(command, cwd)
-    let out = ''
+    const { c, log } = start(command, cwd)
     let why = ''
     let finished = false
-    const finish = (tail: string) => {
-      if (finished) return
+    let job: Job | undefined
+    const leave = () => {
       finished = true
       if (keys) keying--
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
+      fore.delete(me)
+    }
+    const finish = (tail: string) => {
+      if (finished) return
+      leave()
+      let out = ''
+      try { out = readLog(log) } catch {} // the folder was cleaned up meanwhile
+      drop(log)
       done(stripVTControlCharacters(out).trimEnd() + tail)
     }
-    // A daemon it started may keep the pipes open after the kill: answer anyway.
-    const stop = (reason: string) => void (why ||= reason, killGroup(c.pid!), setTimeout(() => finish(`\n[${why}]`), 3000).unref())
-    const timer = setTimeout(() => stop(`timed out after ${ms / 1000} s: the command and everything it started were stopped. For a long command give a longer timeout, or run it in the background`), ms)
+    const toJob = (by?: 'user') => {
+      if (finished || why || c.exitCode !== null || c.signalCode) return // already over: its answer is on the way
+      leave()
+      job = add({ pid: c.pid!, command, ...(what?.trim() && { what: what.trim() }), started: me.since, log })
+      c.unref()
+      sync(job)
+      job.read = job.out.length
+      event(job, 'moved', by && { by })
+      const out = stripVTControlCharacters(job.out).trimEnd()
+      done(`${out}\n[not finished after ${age(Date.now() - me.since)}: ${by ? 'the user moved it' : 'it reached its time limit and was moved'} to the background, where it goes on as job ${job.id}. Don't start it again. Read its output or stop it with the job tool; Ryosanki tells you when it ends]`.trimStart())
+    }
+    const me: Fore = { pid: c.pid ?? 0, log, since: Date.now(), ...(move && !keys && c.pid && { move: () => toJob('user') }) }
+    fore.add(me)
+    // It may ignore the kill: answer anyway.
+    const stop = (reason: string) => void (why ||= reason, c.pid && killGroup(c.pid), setTimeout(() => finish(`\n[${why}]`), 3000).unref())
+    const timer = setTimeout(() => (me.move ? toJob() : stop(`timed out after ${ms / 1000} s: the command and everything it started were stopped. For a long command give a longer timeout, or run it in the background`)), ms)
     const onAbort = () => stop('interrupted by the user: the command and everything it started were stopped')
     signal.addEventListener('abort', onAbort, { once: true })
-    c.stdout!.on('data', d => (out += d))
     c.on('error', e => finish(`\n[could not start: ${e.message}]`))
-    c.on('close', (code, sig) => finish(why ? `\n[${why}]` : ending(code, sig)))
+    c.on('exit', (code, sig) => {
+      if (job) return end(job, code)
+      const answer = () => finish(why ? `\n[${why}]` : ending(code, sig))
+      // Something it left running may still be printing (`> >(tee file)`): a moment for its last lines.
+      alive(-c.pid!) && !why ? setTimeout(answer, 100) : answer()
+    })
   })
 
 // Where jobs write (tests point it at a temporary folder: never the user's ~/.ryosanki).
@@ -67,9 +129,10 @@ type Left = { project: string; pid: number; command: string; what?: string; star
 // what: the model's few words for the user (the panel's title); lines: every line it printed (out keeps only the last
 // JOB_KEEP, read from the log as it grows); by: who stopped it (the user, the model); left: kept running at exit.
 type Job = { id: number; pid: number; command: string; what?: string; started: number; log: string; size: number; out: string; lines: number; read: number; ended?: { at: number; how: string; code?: number | null }; told?: boolean; by?: 'user' | 'model'; left?: boolean; poll?: NodeJS.Timeout }
-// A change to a job, for the chat (main.ts): started by the main model, ended or failed by itself (away: while Ryosanki was
+// A change to a job, for the chat (main.ts): started by the main model, moved to the background while the main model waited
+// for it (at its time limit, or by the user: Ctrl+B), ended or failed by itself (away: while Ryosanki was
 // closed), stopped (by the user or the main model), attached (left running last time and found again).
-export type JobEvent = { kind: 'started' | 'ended' | 'failed' | 'stopped' | 'attached'; id: number; title: string; command: string; ms: number; exit: string; by?: 'user' | 'model'; away?: boolean }
+export type JobEvent = { kind: 'started' | 'moved' | 'ended' | 'failed' | 'stopped' | 'attached'; id: number; title: string; command: string; ms: number; exit: string; by?: 'user' | 'model'; away?: boolean }
 const jobs = new Map<number, Job>()
 let changed = (_: JobEvent) => {}
 export const onJobChange = (f: (e: JobEvent) => void) => void (changed = f)
@@ -95,8 +158,10 @@ function sync(j: Job) {
   try {
     const size = fstatSync(fd).size
     if (size <= j.size) return
-    const buf = Buffer.alloc(size - j.size)
-    readSync(fd, buf, 0, buf.length, j.size)
+    // ponytail: of more than 64 MB since the last look only the end is read, so LINES runs low there
+    const from = Math.max(j.size, size - (64 << 20))
+    const buf = Buffer.alloc(size - from)
+    readSync(fd, buf, 0, buf.length, from)
     j.size = size
     const text = buf.toString()
     j.out += text
@@ -121,12 +186,7 @@ const add = (j: Omit<Job, 'id' | 'size' | 'out' | 'lines' | 'read'>) => {
 }
 
 export function startJob(command: string, cwd: string, what?: string) {
-  mkdirSync(dir, { recursive: true })
-  const log = join(dir, `${Date.now()}-${process.pid}-${jobs.size + 1}.log`)
-  const fd = openSync(log, 'a')
-  // The shell saves its exit code next to the log, so it's known even if Ryosanki has gone (trap EXIT also runs on exit N).
-  const c = spawn('bash', ['-c', `trap 'printf %s $? > "${codeFile(log)}"' EXIT\n${command}`], { cwd, detached: true, stdio: ['ignore', fd, fd] })
-  closeSync(fd)
+  const { c, log } = start(command, cwd)
   const j = add({ pid: c.pid ?? 0, command, ...(what?.trim() && { what: what.trim() }), started: Date.now(), log })
   c.on('error', e => ((j.ended = { at: Date.now(), how: `(could not start: ${e.message})`, code: null }), event(j, 'failed')))
   c.on('exit', code => end(j, code))
@@ -219,10 +279,9 @@ export function attachJobs(project: string) {
 // running for good (found 2026-12-15 testing the exit box): exit normally instead, so they run.
 for (const sig of ['SIGHUP', 'SIGTERM'] as const) process.on(sig, () => process.exit(128 + constants.signals[sig]))
 // Ryosanki is exiting: jobs not left running end with it (like Claude Code's background shells), and their logs go.
-process.on('exit', () =>
-  jobs.forEach(j => {
-    if (j.left) return
-    if (!j.ended) try { process.kill(-j.pid, 'SIGTERM') } catch {}
-    for (const f of [j.log, codeFile(j.log)]) if (existsSync(f)) try { rmSync(f) } catch {}
-  }),
-)
+process.on('exit', () => {
+  for (const j of [...fore, ...[...jobs.values()].filter(j => !j.left)]) {
+    if (!('ended' in j && j.ended) && j.pid) try { process.kill(-j.pid, 'SIGTERM') } catch {}
+    drop(j.log)
+  }
+})

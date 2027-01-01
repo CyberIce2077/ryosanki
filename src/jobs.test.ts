@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { attachJobs, jobsNote, leaveJobs, listJobs, onJobChange, readJob, run, sendingKeys, setJobsDir, KEYS_TO_FRONT, startJob, stopJob, type JobEvent } from './jobs.ts'
+import { attachJobs, canMove, jobsNote, leaveJobs, listJobs, moveToBackground, onJobChange, readJob, run, sendingKeys, setJobsDir, KEYS_TO_FRONT, startJob, stopJob, type JobEvent } from './jobs.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'ryosanki-jobs-'))
 setJobsDir(join(dir, 'jobs')) // never the user's ~/.ryosanki
@@ -34,6 +34,18 @@ test('a plain command: output in order, the exit code when it fails', async () =
   assert.equal(await run('echo x; exit 3', dir, new AbortController().signal), 'x\n[exited (exit 3)]')
 })
 
+test('a server started with & does not hold the command, and nothing is left in the jobs folder', async () => {
+  const t = Date.now()
+  assert.equal(await run('sleep 2 & echo up', dir, new AbortController().signal), 'up')
+  assert.ok(Date.now() - t < 1500)
+  assert.equal(await run('echo a > >(sleep 0.05; cat)', dir, new AbortController().signal), 'a') // its last lines come after the shell ended
+  const over = run('sleep 2 & echo over', dir, new AbortController().signal, 5000, { move: true })
+  await sleep(50)
+  moveToBackground() // the shell has ended, its answer is on the way: no job that never ends
+  assert.equal(await over, 'over')
+  assert.deepEqual(readdirSync(join(dir, 'jobs')), [])
+})
+
 test('a background job: started, new output on each read, ended, listed once, stopped on request', async () => {
   events.length = 0
   assert.match(startJob('echo one; sleep 0.4; echo two', dir), /started job 1/)
@@ -51,6 +63,37 @@ test('a background job: started, new output on each read, ended, listed once, st
   assert.equal(alive(Number(readFileSync(join(dir, 'j.pid'), 'utf8'))), false)
   assert.deepEqual(events, ['1 started exit —', '1 ended exit 0', '2 started exit —', '2 stopped by model exit —'])
   assert.throws(() => readJob(9), /no job 9/)
+})
+
+test('at its time limit a command goes on in the background: what it printed so far, then the rest as a job', async () => {
+  events.length = 0
+  const abort = new AbortController()
+  const out = await run('echo one; sleep 0.6; echo two; exit 3', dir, abort.signal, 300, { move: true, what: 'Count slowly' })
+  const id = listJobs().at(-1)!.id
+  assert.match(out, new RegExp(`^one\\n\\[not finished after 0s: it reached its time limit and was moved to the background, where it goes on as job ${id}\\.`))
+  abort.abort() // Esc later in the turn: the job isn't the turn's any more
+  await sleep(600)
+  assert.match(readJob(id), /ended \(exit 3\) .*\ntwo$/) // only what's new since the answer
+  assert.equal(listJobs().at(-1)!.title, 'Count slowly')
+  assert.deepEqual(events, [`${id} moved exit —`, `${id} failed exit 3`])
+})
+
+test('Ctrl+B moves the running commands; not one that sends keys, and nothing when none runs', async () => {
+  events.length = 0
+  moveToBackground()
+  assert.equal(events.length, 0)
+  const signal = new AbortController().signal
+  const two = [run('sleep 0.5; echo a', dir, signal, 5000, { move: true }), run('sleep 0.5; echo b', dir, signal, 5000, { move: true })]
+  const keys = run('sleep 0.3; echo sent # cliclick', dir, signal, 5000, { move: true })
+  await sleep(100)
+  assert.deepEqual([canMove(), canMove(0)], [false, true]) // the hint waits 2 s
+  moveToBackground()
+  for (const out of await Promise.all(two)) assert.match(out, /^\[not finished after 0s: the user moved it to the background/)
+  assert.equal(canMove(0), false)
+  assert.equal(await keys, 'sent')
+  await sleep(500)
+  assert.deepEqual(listJobs().slice(-2).map(j => `${j.state} ${j.tail(1)}`), ['ok a', 'ok b'])
+  assert.deepEqual(events.slice(0, 2).map(e => e.replace(/^\d+ /, '')), ['moved by user exit —', 'moved by user exit —'])
 })
 
 test('the jobs panel view: title, state, exit, the last lines; stopped by the user', async () => {
@@ -90,17 +133,18 @@ test('left running at exit: the next Ryosanki in that folder attaches, and hears
   assert.match(events.at(-1)!, /stopped by user/)
 })
 
-test('closing the window (SIGHUP) still stops the jobs', async () => {
+test('closing the window (SIGHUP) still stops the jobs and the command in the foreground', async () => {
   const { spawn } = await import('node:child_process')
-  const script = `import { setJobsDir, startJob } from ${JSON.stringify(new URL('./jobs.ts', import.meta.url).pathname)}
-setJobsDir(${JSON.stringify(join(dir, 'jobs-hup'))}); startJob(${JSON.stringify(pipeline('h.pid'))}, ${JSON.stringify(dir)}); setInterval(() => {}, 1000)`
+  const script = `import { run, setJobsDir, startJob } from ${JSON.stringify(new URL('./jobs.ts', import.meta.url).pathname)}
+setJobsDir(${JSON.stringify(join(dir, 'jobs-hup'))}); startJob(${JSON.stringify(pipeline('h.pid'))}, ${JSON.stringify(dir)}); run(${JSON.stringify(pipeline('f.pid'))}, ${JSON.stringify(dir)}, new AbortController().signal); setInterval(() => {}, 1000)`
   const ryosanki = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' })
   await sleep(800)
   const job = Number(readFileSync(join(dir, 'h.pid'), 'utf8'))
-  assert.equal(alive(job), true)
+  const fore = Number(readFileSync(join(dir, 'f.pid'), 'utf8'))
+  assert.deepEqual([alive(job), alive(fore)], [true, true])
   ryosanki.kill('SIGHUP')
   await sleep(500)
-  assert.equal(alive(job), false)
+  assert.deepEqual([alive(job), alive(fore)], [false, false])
 })
 
 test('at start, leftovers of Ryosanki instances that are gone are swept; left-running jobs and live Ryosanki instances keep theirs', () => {

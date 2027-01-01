@@ -746,7 +746,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, moveSlow: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   process.off('exit', onExit)
@@ -800,6 +800,7 @@ onJobChange(e => {
   const name = clip(e.title, 60)
   const line = (kanji: string, what: string, pairs: [string, string][], note = '') => ui.write(`${orangeDim(kanji)} ${telemetry([[`JOB ${e.id}`, what], ...pairs])}  ${dim(name + (note ? ` · ${note}` : ''))}\n\n`)
   if (e.kind === 'started') return line('監視', 'STARTED', [], `${e.title === e.command.split('\n')[0] ? '' : `${clip(e.command.split('\n')[0], 60)} · `}by MAIN`)
+  if (e.kind === 'moved') return e.by === 'user' ? line('決定', 'MOVED TO BACKGROUND BY YOU', [time], 'Ctrl+B') : line('監視', 'MOVED TO BACKGROUND', [time], 'reached its time limit, still running')
   if (e.kind === 'attached') return line('監視', 'ATTACHED', [time], 'left running last time, found again')
   if (e.kind === 'stopped') return e.by === 'user' ? line('決定', 'STOPPED BY YOU', [time], 'X in the jobs panel') : line('監視', 'STOPPED BY MAIN', [time], 'the job tool')
   line('監視', e.kind === 'failed' ? 'FAILED' : 'ENDED', [time, ['EXIT', e.exit]], e.away ? 'while Ryosanki was closed' : '')
