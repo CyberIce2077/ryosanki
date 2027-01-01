@@ -66,7 +66,7 @@ export type Turn = { user: string; tools: ToolCall[]; reply: string; final?: str
 // A past turn found relevant to the message (automatic retrieval), shown under "# Relevant history".
 export type Related = { id: number; date: string; title: string; user: string; reply: string }
 
-export const KEEP_TURNS = 4
+export const KEEP_TURNS = 8 // 4 until 2027-01-01: Qwen4 answered from the cut search results instead of opening the turn (DECISIONS.md)
 export const EARLIER_TURNS = 15 // turns before the last KEEP_TURNS sent as one line each
 // The last turn's tool calls: output keeps its first and last 5 lines, input its first 500 characters. The turns
 // before it list their tool calls on one line, with the handles. The rest stays one `open` away. The main model re-reads

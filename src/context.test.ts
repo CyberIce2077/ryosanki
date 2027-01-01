@@ -63,11 +63,11 @@ test('relevant history goes after the task state and before the last turns', () 
 test('turns before the last ones go as one line each, between the state and the last turns', () => {
   const turns = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, user: `q${i + 1}`, tools: [], reply: `a${i + 1}` }))
   const m = message('', '', turns, 'next')
-  assert.ok(m.includes('# Earlier in this session (open turn <id> for the whole turn)\nturn 7: q7\n'))
-  assert.ok(!m.includes('turn 6: q6')) // only the 15 before the last 4
-  assert.ok(m.includes('turn 21: q21') && !m.includes('turn 22: q22')) // the last 4 are there in full instead
+  assert.ok(m.includes('# Earlier in this session (open turn <id> for the whole turn)\nturn 3: q3\n'))
+  assert.ok(!m.includes('turn 2: q2')) // only the 15 before the last 8
+  assert.ok(m.includes('turn 17: q17') && !m.includes('turn 18: q18')) // the last 8 are there in full instead
   assert.ok(m.indexOf('# Task state') < m.indexOf('# Earlier') && m.indexOf('# Earlier') < m.indexOf('# Last turns'))
-  assert.ok(!message('', '', turns.slice(0, 4), 'next').includes('# Earlier')) // no older turns: no section
+  assert.ok(!message('', '', turns.slice(0, 8), 'next').includes('# Earlier')) // no older turns: no section
 })
 
 test('lineOf: the start of the message on one line, and the files the turn really changed', () => {
