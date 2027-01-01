@@ -37,7 +37,7 @@ export const during = (steps: Step[] = []) => steps.flatMap(s => (s.said ? [`use
 // What the turn cost, from the backend: input over all steps, of it cached (read from the cache) and written (cache
 // writes), output (of it thinking), steps, the first step's input, and the SDK's cost estimate at API prices (USD).
 // written, thinking and cost are missing on turns from before 2026-12-13.
-// models (2026-12-14, for /stats): every model the turn used, by its job (main, explore, ops, summary; rerank until 2027-01-01); input
+// models (2026-12-14, for /stats): every model the turn used, by its job (main, explore, ops; rerank and summary until 2027-01-01); input
 // counts everything read (cached and written included). ms: the turn's wall time, history search included.
 // cost: its API price, where the backend gives one. partial: cut off before its final numbers, counted from its finished
 // steps. background: a delegated helper's, added to the turn that started it when the helper ended.
@@ -48,7 +48,7 @@ export const costOf = (models: ModelTokens[]) => models.reduce((n, m) => n + (m.
 export const known = (cost: number) => (Number.isFinite(cost) ? cost : undefined)
 export type Usage = { input: number; cached: number; written?: number; output: number; thinking?: number; steps: number; start: number; cost?: number; helper?: { input: number; output: number; cost: number }; models?: ModelTokens[]; ms?: number; partial?: boolean; open?: number } // partial: a cut-off turn, counted from its steps; open: background helpers it started whose tokens aren't in models yet
 // What the turn used, split as shown under each reply (2026-12-14, the user picked MAIN + HELPERS): main = the main
-// model's query (its own model and the SDK's small call), helpers = explore, ops, summary; cached = the share
+// model's query (its own model and the SDK's small call), helpers = explore, ops; cached = the share
 // of all of it read from the cache. Turns from before the per-model record: main + the helpers' total.
 export function turnTokens(u: Usage) {
   if (!u.models?.length) {
@@ -61,14 +61,13 @@ export function turnTokens(u: Usage) {
   return { main, helpers, cached: u.models.reduce((n, m) => n + m.cached, 0) / Math.max(1, main + helpers) }
 }
 // id: the turn's handle once saved (`open turn <id>`).
-// summary: one line written by the small model after the turn, sent for turns older than the last few.
 // meter: the sizes line under the reply (groups of KEY:VALUE pairs), saved so a resumed session shows it again.
-export type Turn = { user: string; tools: ToolCall[]; reply: string; final?: string; tokens?: number; steps?: Step[]; usage?: Usage; meter?: [string, string][][]; id?: number; summary?: string }
+export type Turn = { user: string; tools: ToolCall[]; reply: string; final?: string; tokens?: number; steps?: Step[]; usage?: Usage; meter?: [string, string][][]; id?: number }
 // A past turn found relevant to the message (automatic retrieval), shown under "# Relevant history".
 export type Related = { id: number; date: string; title: string; user: string; reply: string }
 
 export const KEEP_TURNS = 4
-export const SUMMARY_TURNS = 15 // turns before the last KEEP_TURNS sent as one-line summaries (~30 tokens each)
+export const EARLIER_TURNS = 15 // turns before the last KEEP_TURNS sent as one line each
 // The last turn's tool calls: output keeps its first and last 5 lines, input its first 500 characters. The turns
 // before it list their tool calls on one line, with the handles. The rest stays one `open` away. The main model re-reads
 // what it needs anyway (DECISIONS.md, the weather session: 14.5k → 7.1k, then ~15k → ~6k real).
@@ -117,13 +116,22 @@ const clipped = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '�
 // In tags: a reply's own headings mustn't read as the message's.
 export const relatedText = (r: Related) => `<past_turn id="${r.id}" date="${r.date}" session="${clipped(r.title, 40)}">\nuser: ${clipped(r.user, 300)}\nassistant: ${clipped(r.reply, 700)}\n</past_turn>`
 
+// An earlier turn in one line: the start of the message and the files it changed. Haiku wrote these lines until 2027-01-01;
+// with this one Opus answered 53 of 53 questions about old turns as well, with no line at all 49 (DECISIONS.md). 300: at
+// 160 a message's actual question was cut off, and a vague reference to it missed.
+export const lineOf = (t: Turn) => {
+  const files = [...new Set(t.tools.filter(c => (c.name === 'write' || c.name === 'edit') && !c.output.startsWith('Error')).map(c => c.input.split('\n')[0]))]
+  const more = files.length > 5 ? ` and ${files.length - 5} more` : ''
+  return clipped(t.user.replace(/\s+/g, ' ').trim(), 300) + (files.length ? ` [changed ${files.slice(0, 5).join(', ')}${more}]` : '')
+}
+
 export function assemble(memory: string, state: string, turns: Turn[], keep = KEEP_TURNS) {
   const recent = turns.slice(-keep)
-  const older = turns.slice(Math.max(0, turns.length - keep - SUMMARY_TURNS), Math.max(0, turns.length - keep)).filter(t => t.summary)
+  const older = turns.slice(Math.max(0, turns.length - keep - EARLIER_TURNS), Math.max(0, turns.length - keep)).filter(t => t.id)
   const parts = {
     memory: `# Project memory\n${memory || '(empty)'}`,
     state: `# Task state\n${state || '(empty)'}`,
-    earlier: older.map(t => `turn ${t.id}: ${t.summary}`).join('\n'),
+    earlier: older.map(t => `turn ${t.id}: ${lineOf(t)}`).join('\n'),
     turns: recent.map((t, i) => (i < recent.length - 1 ? brief(t) : render(t, oldOutput, OLD_INPUT))).join('\n\n'),
   }
   return { prompt: Object.values(parts).filter(Boolean).join('\n\n'), parts, kept: recent.length }
@@ -148,8 +156,8 @@ export function nudge(turns: Turn[], memory = '') {
 }
 
 // The user message a call sends: everything assembled except the frozen system prompt, then the message.
-// Stable → changing, so the cache keeps working: memory, state, summaries of the turns before the last ones
-// (one line added per turn), related turns (new every message), the last turns, the message, and the
+// Stable → changing, so the cache keeps working: memory, state, the turns before the last ones
+// (one line each), related turns (new every message), the last turns, the message, and the
 // state reminder when it's due.
 export function message(memory: string, state: string, turns: Turn[], line: string, related: Related[] = [], jobs = '') {
   const { parts } = assemble(memory, state, turns)

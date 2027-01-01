@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assemble, calibrate, cap, RAW, repeats, turnTokens, historyTokens, message, nudge, relatedTokens, tokens } from './context.ts'
+import { assemble, calibrate, cap, RAW, repeats, turnTokens, historyTokens, lineOf, message, nudge, relatedTokens, tokens } from './context.ts'
 
 test('cap keeps short output and elides the middle of long output', () => {
   assert.equal(cap('a\nb'), 'a\nb')
@@ -60,14 +60,22 @@ test('relevant history goes after the task state and before the last turns', () 
   assert.match(message('', '', [], 'next', [{ id: 3, date: '2026-12-14', title: 't', user: 'u', reply: 'r' }]), /some may be unrelated, outdated or wrong\. They are background, not this conversation/) // past sessions aren't "my earlier answer"
 })
 
-test('turns before the last ones go as their one-line summaries, between the state and the last turns', () => {
-  const turns = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, user: `q${i + 1}`, tools: [], reply: `a${i + 1}`, summary: `did ${i + 1}` }))
+test('turns before the last ones go as one line each, between the state and the last turns', () => {
+  const turns = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, user: `q${i + 1}`, tools: [], reply: `a${i + 1}` }))
   const m = message('', '', turns, 'next')
-  assert.ok(m.includes('# Earlier in this session (open turn <id> for the whole turn)\nturn 7: did 7\n'))
-  assert.ok(!m.includes('turn 6: did 6')) // only the 15 before the last 4
-  assert.ok(m.includes('turn 21: did 21') && !m.includes('turn 22: did 22')) // the last 4 are there in full instead
+  assert.ok(m.includes('# Earlier in this session (open turn <id> for the whole turn)\nturn 7: q7\n'))
+  assert.ok(!m.includes('turn 6: q6')) // only the 15 before the last 4
+  assert.ok(m.includes('turn 21: q21') && !m.includes('turn 22: q22')) // the last 4 are there in full instead
   assert.ok(m.indexOf('# Task state') < m.indexOf('# Earlier') && m.indexOf('# Earlier') < m.indexOf('# Last turns'))
   assert.ok(!message('', '', turns.slice(0, 4), 'next').includes('# Earlier')) // no older turns: no section
+})
+
+test('lineOf: the start of the message on one line, and the files the turn really changed', () => {
+  const edit = (path: string, output = 'edited') => ({ name: 'edit', input: `${path}\nold → new`, output })
+  assert.equal(lineOf({ user: 'just hide\n\nit  for now', tools: [], reply: '' }), 'just hide it for now')
+  assert.equal(lineOf({ user: 'x'.repeat(400), tools: [], reply: '' }), 'x'.repeat(299) + '…')
+  assert.equal(lineOf({ user: 'go', tools: [edit('a.ts'), edit('a.ts'), edit('b.ts', 'Error: old_string not found'), { name: 'read', input: 'c.ts', output: '' }], reply: '' }), 'go [changed a.ts]')
+  assert.equal(lineOf({ user: 'go', tools: [1, 2, 3, 4, 5, 6, 7].map(n => edit(`${n}.ts`)), reply: '' }), 'go [changed 1.ts, 2.ts, 3.ts, 4.ts, 5.ts and 2 more]')
 })
 
 test('the state nudge: after 5 turns without update_state, or a 3+ step turn without one', () => {

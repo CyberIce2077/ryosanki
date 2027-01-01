@@ -32,7 +32,7 @@ const query = ((q: Parameters<typeof claudeQuery>[0]) => (isProviderModel(q.opti
 // and the next turn starts fresh, the same with any provider (DECISIONS.md, 2026-12-15).
 const SDK_SETTINGS = { disableClaudeAiConnectors: true, autoMemoryEnabled: false, promptCacheTtl: '5m', autoCompactEnabled: false } as const
 // A set title: without one the CLI names every query's session with a model call of its own, never shown anywhere. Seen
-// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, summary), on the query's own
+// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, the summaries then), on the query's own
 // model (Opus for the main query), uncached and growing with the prompt (1.35k → 8.4k a message in the benchmark).
 const TITLE = 'ryosanki'
 // Login (2026-12-20, the user picked L-B F-B from docs/login-drafts.ts): an API key saved in ~/.ryosanki/credentials.json
@@ -114,18 +114,16 @@ export function modelInfo(name: ModelName): { id: string; label: string; short: 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]
 // The jobs Ryosanki gives Claude models, each picked in /model (design B, 2026-12-13): main runs the turn; explore reads
-// and greps for it (the explore tool); summary writes one line per turn.
-// effort: the default for roles whose effort matters. Summary has none (removed again 2026-12-13): one short step with a
-// one-line answer, low effort changed nothing (1.97 vs 1.98 s). Rerank, which picked at most 3 of the past turns the search
-// found, was removed 2027-01-01: Opus answered as well with all of them (110 messages, DECISIONS.md).
+// and greps for it (the explore tool); ops works with
+// the connected services. Removed 2027-01-01, Opus answered as well without them (DECISIONS.md): rerank, which picked at most
+// 3 of the past turns the search found, and summary, which wrote one line per turn (lineOf in context.ts does).
 export const ROLES = {
   // Opus at medium, like Claude Code's default (the user, 2026-12-16; was Sonnet high; Opus 5.6 since 2026-12-26).
   main: { label: 'MAIN', choices: ['sonnet', 'opus'], model: 'opus', effort: 'medium' },
   explore: { label: 'EXPLORE', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
   // Haiku: all 3 real asks right (Linear, Outlook, Teams), Sonnet 9–36× the cost and no faster (DECISIONS.md, 2026-12-14).
   ops: { label: 'OPS', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
-  summary: { label: 'SUMMARY', choices: ['haiku', 'sonnet'], model: 'haiku' },
-} as const satisfies Record<string, { label: string; choices: readonly ModelName[]; model: ModelName; effort?: Effort }>
+} as const satisfies Record<string, { label: string; choices: readonly ModelName[]; model: ModelName; effort: Effort }>
 export type Role = keyof typeof ROLES
 // Every provider model can do every job (explore and ops need one with tools). saved: the model set for the job; a
 // provider's stays even when it's gone from the file, so its error says so and nothing moves to Claude unasked.
@@ -328,33 +326,6 @@ const userMessage = (text: string, images: Image[] = []): SDKUserMessage => ({
   message: { role: 'user', content: [...images.map(i => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.media, data: i.data } })), { type: 'text', text }] },
   parent_tool_use_id: null,
 })
-
-// One call, one step, no tools: the small jobs (summaries). Throws when the call fails
-// (offline, usage limit), so the caller falls back.
-async function oneShot(prompt: string, system: string, model: string, role: string) {
-  for await (const m of query({
-    prompt,
-    options: {
-      model, systemPrompt: system, tools: [], settingSources: [], strictMcpConfig: true, maxTurns: 1,
-      settings: SDK_SETTINGS, persistSession: false, title: TITLE, env: sdkEnv(),
-      ...(isProviderModel(model) && { effort: 'none' as Options['effort'] }), // openai.ts's own: no thinking for one line
-    },
-  }))
-    if (m.type === 'result') {
-      if (m.subtype !== 'success') throw new Error(m.subtype)
-      return { text: m.result.trim(), models: tokensOf(role, m.modelUsage), cost: m.total_cost_usd }
-    }
-  throw new Error('no result')
-}
-
-// One line per finished turn (Haiku by default): replaced MiniCPM5-2B on 2026-12-13, right on 22/22 real turns vs
-// 20/22, ~2 s and ~$0.0004 a turn, no 1.6GB download (DECISIONS.md). The instruction comes after the turn (with it
-// first, small models summarized only the last request they read).
-export const SUMMARY_PROMPT = 'Summarize the turn above in one line (at most 30 words): what the user asked for (all of it) and what was done, naming the files it touched. Output only the line.'
-export async function summarize(text: string, model: string = EXPLORER) {
-  const r = await oneShot(`${text}\n\n${SUMMARY_PROMPT}`, 'You write one-line summaries of coding-agent turns.', model, 'summary')
-  return { line: r.text.split('\n')[0].replace(/^["'`]|["'`]$/g, ''), models: r.models, cost: r.cost }
-}
 
 // A tool result over ~50KB reaches a helper as a 2KB preview naming a file in ~/.claude/projects/…/tool-results/,
 // gone after the run (no env var changes that, 2026-12-14). saved(): the full text, read while the file exists;

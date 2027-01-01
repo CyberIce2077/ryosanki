@@ -71,7 +71,7 @@ export function openStore(file: string) {
   const setSetting = (key: string, value: string) => void db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   // Added for the resume picker (name, branch: 0.0.5; episode: 0.0.11) and for real token counts (turns.tokens:
   // what the turn added to the context, from the backend); ALTER for databases made before (fails harmlessly once done).
-  for (const column of ['sessions ADD COLUMN name TEXT', 'sessions ADD COLUMN branch TEXT', 'sessions ADD COLUMN episode INTEGER', 'turns ADD COLUMN tokens INTEGER', 'turns ADD COLUMN steps TEXT', 'turns ADD COLUMN usage TEXT', 'turns ADD COLUMN summary TEXT', 'turns ADD COLUMN meter TEXT', 'turns ADD COLUMN final TEXT']) {
+  for (const column of ['sessions ADD COLUMN name TEXT', 'sessions ADD COLUMN branch TEXT', 'sessions ADD COLUMN episode INTEGER', 'turns ADD COLUMN tokens INTEGER', 'turns ADD COLUMN steps TEXT', 'turns ADD COLUMN usage TEXT', 'turns ADD COLUMN meter TEXT', 'turns ADD COLUMN final TEXT']) {
     try {
       db.exec(`ALTER TABLE ${column}`)
     } catch {}
@@ -174,14 +174,13 @@ export function openStore(file: string) {
                       ORDER BY max(coalesce((SELECT max(created_at) FROM turns WHERE session_id = s.id), ''), coalesce((SELECT max(at) FROM chat WHERE session_id = s.id), '')) DESC LIMIT 1`).get(project)
     ) as { id: string } | undefined
     if (!row) return undefined
-    const turns = db.prepare('SELECT id, user, reply, tokens, steps, usage, meter, summary FROM turns WHERE session_id = ? ORDER BY n').all(row.id) as {
+    const turns = db.prepare('SELECT id, user, reply, tokens, steps, usage, meter FROM turns WHERE session_id = ? ORDER BY n').all(row.id) as {
       id: number
       user: string
       reply: string
       tokens: number | null
       steps: string | null
       usage: string | null
-      summary: string | null
       meter: string | null
     }[]
     const calls = db.prepare('SELECT id, name, input, output FROM tool_calls WHERE turn_id = ? ORDER BY id')
@@ -190,7 +189,7 @@ export function openStore(file: string) {
       // node:sqlite rows have no prototype; spread them into plain objects
       turns: turns.map(t => ({
         user: t.user, reply: t.reply, tools: calls.all(t.id).map(c => ({ ...c })) as Turn['tools'], id: t.id,
-        ...(t.tokens !== null && { tokens: t.tokens }), ...(t.steps && { steps: JSON.parse(t.steps) }), ...(t.usage && { usage: JSON.parse(t.usage) }), ...(t.meter && { meter: JSON.parse(t.meter) }), ...(t.summary && { summary: t.summary }),
+        ...(t.tokens !== null && { tokens: t.tokens }), ...(t.steps && { steps: JSON.parse(t.steps) }), ...(t.usage && { usage: JSON.parse(t.usage) }), ...(t.meter && { meter: JSON.parse(t.meter) }),
       })),
     }
   }
@@ -215,18 +214,7 @@ export function openStore(file: string) {
       .map(r => ({ ...r, title: stripVTControlCharacters(String((r as { title: string }).title ?? '')).split('\n').find(l => l.trim())?.replace(/^❯\s*/, '').trim() ?? '' })) as SessionRow[]
   }
 
-  // One-line turn summaries (the small model, in the background): the session's turns without one, newest
-  // first, as the text to summarize (message, the tools it ran, the end of the reply).
-  function unsummarized(sessionId: string, limit: number) {
-    const turns = db.prepare('SELECT id, user, reply, final, steps FROM turns WHERE session_id = ? AND summary IS NULL ORDER BY n DESC LIMIT ?').all(sessionId, limit) as { id: number; user: string; reply: string; final: string | null; steps: string | null }[]
-    const calls = db.prepare('SELECT name, input FROM tool_calls WHERE turn_id = ? ORDER BY id')
-    return turns.map(t => {
-      const tools = (calls.all(t.id) as { name: string; input: string }[]).map(c => `${c.name} ${c.input.split('\n')[0].slice(0, 80)}`)
-      return { id: t.id, text: `User: ${[t.user, ...during(t.steps ? JSON.parse(t.steps) : [])].join('\n').slice(0, 1500)}\n\n[tools: ${tools.join('; ') || 'none'}]\n\nAssistant (final reply): ${(t.final || t.reply).slice(-2500)}` }
-    })
-  }
-  const setSummary = (turnId: number, summary: string) => void db.prepare('UPDATE turns SET summary = ? WHERE id = ?').run(summary, turnId)
-  // Tokens and cost spent on a turn after it was saved (its summary, its background helpers), added to its usage record (for /stats).
+  // Tokens and cost spent on a turn after it was saved (its background helpers), added to its usage record (for /stats).
   // A cost not known for one of them leaves the turn without one. open: +1 when a background helper starts, -1 when its tokens are in.
   const addModels = (turnId: number, models: ModelTokens[], cost = 0, open = 0) => {
     const row = db.prepare('SELECT usage FROM turns WHERE id = ?').get(turnId) as { usage: string | null } | undefined
@@ -345,5 +333,5 @@ export function openStore(file: string) {
       })
   }
 
-  return { saveTurn, addChat, chat, open, unsummarized, setSummary, addModels, usedTurns, matching, load, sessions, rename, search, rank, related, unembedded, unembeddedCount, saveVectors, vectors, setState, getState, getSetting, setSetting, close: () => db.close() }
+  return { saveTurn, addChat, chat, open, addModels, usedTurns, matching, load, sessions, rename, search, rank, related, unembedded, unembeddedCount, saveVectors, vectors, setState, getState, getSetting, setSetting, close: () => db.close() }
 }

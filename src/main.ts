@@ -11,8 +11,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { styleText } from 'node:util'
 import { HOME, moveOld } from './home.ts'
-import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
-import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, KEEP_TURNS, message, OLD_LINES, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
+import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, ROLES, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
+import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, KEEP_TURNS, message, OLD_LINES, relatedTokens, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
 import { isProviderModel, loadProviders } from './openai.ts'
 import { listProviders } from './providers.ts'
 import { onConnect } from './remote.ts'
@@ -155,10 +155,9 @@ const modelOf = (r: Role): ModelName => {
   return choices(r).includes(m) ? m : isProviderModel(main) && choices(r).includes(main) ? main : ROLES[r].model
 }
 const effortOf = (r: Role, m: ModelName): Effort | undefined => {
-  const d = 'effort' in ROLES[r] ? (ROLES[r] as { effort: Effort }).effort : undefined
-  if (!d || !modelInfo(m).effort) return undefined
+  if (!modelInfo(m).effort) return undefined
   const e = store.getSetting(`effort.${r}.${m}`)
-  return isEffort(e) ? e : d
+  return isEffort(e) ? e : ROLES[r].effort
 }
 let model = modelOf('main')
 let effort = effortOf('main', model)
@@ -628,29 +627,6 @@ async function recall(query: string) {
   return store.search(query, undefined, 10, vector).map(hitLine).join('\n') || '(no matches)'
 }
 
-// One line per finished turn from Haiku, in the background.
-// Turns older than the last few are then sent as these lines. A resumed session catches up, newest first.
-let summarizing = false
-async function summarizeTurns() {
-  if (summarizing) return
-  summarizing = true
-  try {
-    for (const t of store.unsummarized(id, KEEP_TURNS + SUMMARY_TURNS)) {
-      const { line, models, cost } = await summarize(t.text, modelInfo(modelOf('summary')).id)
-      store.addModels(t.id, models, cost)
-      if (!line) continue
-      store.setSummary(t.id, line)
-      const turn = turns.find(x => x.id === t.id)
-      if (turn) turn.summary = line
-    }
-  } catch {
-    // Haiku failed (offline, usage limit): those turns are just left out of "Earlier in this session"; retried next turn
-  } finally {
-    summarizing = false
-  }
-}
-
-
 let abort: AbortController | undefined // the running turn; Esc aborts it
 // Auto continue (2026-12-15): a turn that hit its limit goes on in a new turn by itself, at most MAX_HANDOVERS in a row
 // (a task that never finishes would hand over forever: that's a bigger loop); a message from the user starts the count again.
@@ -770,7 +746,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   store.saveTurn(id, project, turn, branch)
   ;(savedId = turn.id!), (background.saved = true)
   if (turns.length === 1) ui.header(header()) // saved: the session id can be resumed now
-  void index().then(summarizeTurns)
+  void index()
   ui.write(`${own()}${stats(turn)}`)
   showContext()
   if (!r.handover) return
@@ -881,4 +857,4 @@ ui.recorder(recordChat)
 attachJobs(project) // jobs left running here last time (放置 at exit): back in the list, with an ATTACHED line
 if (imported) ui.write(`${orangeDim('接続')} ${telemetry([['MCP', `${imported} SERVERS IMPORTED`]])}  ${dim(`from Claude Code to ${USER_FILE.replace(home, '~')}; Ryosanki reads only its own file from now on`)}\n\n`)
 showContext()
-void index().then(summarizeTurns)
+void index()

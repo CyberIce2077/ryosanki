@@ -203,23 +203,6 @@ test('related: this project\'s turns past the gate, minus the excluded, with mes
   }
 })
 
-test('summaries: the session\'s turns without one, newest first; saved and loaded back', () => {
-  const store = openStore(':memory:')
-  const a = turn('first', 'out'), b = turn('second')
-  store.saveTurn('s', '/p', a)
-  store.saveTurn('s', '/p', b)
-  store.saveTurn('o', '/p', turn('other session'))
-  const todo = store.unsummarized('s', 10)
-  assert.deepEqual(todo.map(t => t.id), [b.id, a.id])
-  assert.match(todo[1].text, /^User: first\n\n\[tools: bash npm test\]\n\nAssistant \(final reply\): re: first$/)
-  store.setSummary(b.id!, 'Answered the second question.')
-  assert.deepEqual(store.unsummarized('s', 10).map(t => t.id), [a.id])
-  // a plan from an earlier step ("I'll remove it") isn't read as the ending: the last step's text is
-  store.saveTurn('f', '/p', { ...turn('fix'), reply: "The old code is still there. I'll remove it.\n\nRemoved the old code.", final: 'Removed the old code.' })
-  assert.match(store.unsummarized('f', 1)[0].text, /Assistant \(final reply\): Removed the old code\.$/)
-  assert.equal(store.load('/p', 's')?.turns[1].summary, 'Answered the second question.')
-})
-
 test('a message sent during a turn is searchable and in open', () => {
   const store = openStore(':memory:')
   store.saveTurn('a', '/p', { ...turn('fix the header'), steps: [{ kanji: '追加', text: 'use the teal palette', ms: 0, said: 'use the teal palette' }] })
@@ -261,15 +244,15 @@ test('the first start after the rename moves ~/.rime to ~/.ryosanki once: databa
   assert.equal(moveOld(old, home), false) // once: nothing left to move
 })
 
-test('a summary written after the turn adds its tokens and cost to the turn\'s usage', () => {
+test('a background helper that ends after the turn adds its tokens and cost to the turn\'s usage', () => {
   const store = openStore(':memory:')
   const t = { ...turn('one'), usage: { input: 10, cached: 0, output: 5, steps: 1, start: 10, cost: 0.5, models: [] } }
   store.saveTurn('a', '/p', t)
-  const summary = { role: 'summary', model: 'claude-haiku-5-5', input: 300, output: 20, cached: 0, written: 0 }
-  store.addModels(t.id!, [summary], 0.001)
+  const helper = { role: 'explore', model: 'claude-haiku-5-5', input: 300, output: 20, cached: 0, written: 0 }
+  store.addModels(t.id!, [helper], 0.001)
   const u = store.load('/p', 'a')!.turns[0].usage!
   assert.equal(u.cost, 0.501)
-  assert.deepEqual(u.models, [summary])
+  assert.deepEqual(u.models, [helper])
 })
 
 test('usedTurns: every turn with its session, project and background helpers; no recorded cost stays none', () => {

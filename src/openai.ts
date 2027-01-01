@@ -104,9 +104,6 @@ export function failure(m: Model, status: number, body: string) {
   return new Error(`${p} failed${why}`)
 }
 
-// Summaries and picks ask for no thinking (effort 'none'): a local model that thinks took 9 s instead of 1 for one line,
-// and the next message waited for it. Models whose API refuses that are asked without it from then on.
-const thinks = new Set<string>()
 const RETRIES = 3 // after 1, 2 and 4 s, or as long as the API asks for, up to MAX_WAIT
 const MAX_WAIT = 30_000
 const AGAIN = [408, 429, 500, 502, 503, 504, 529]
@@ -119,7 +116,7 @@ export const until = <T>(p: Promise<T>, signal: AbortSignal) =>
     p.then(ok, no).finally(() => signal.removeEventListener('abort', stop))
   })
 // ponytail: Node's fetch gives up when a server sends nothing for 5 minutes; a slow local model on a long prompt could hit it.
-async function send(m: Model, body: { reasoning_effort?: string }, signal: AbortSignal): Promise<Response> {
+async function send(m: Model, body: object, signal: AbortSignal): Promise<Response> {
   for (let tries = 0; ; tries++) {
     let res: Response
     const base = m.ssh ? await until(reach(m.provider, m.ssh, { check: tries > 0 }), signal) : m.baseUrl
@@ -134,10 +131,6 @@ async function send(m: Model, body: { reasoning_effort?: string }, signal: Abort
     }
     if (res.ok) return res
     const text = await res.text().catch(() => '')
-    if (body.reasoning_effort === 'none' && [400, 422].includes(res.status) && /reasoning|effort/i.test(text)) {
-      thinks.add(m.name)
-      return send(m, { ...body, reasoning_effort: undefined }, signal)
-    }
     const after = res.headers.get('retry-after')
     const wait = after ? (Number.isNaN(Number(after)) ? Math.max(0, Date.parse(after) - Date.now()) || 0 : Number(after) * 1000) : 1000 * 2 ** tries
     if (tries >= RETRIES || !AGAIN.includes(res.status) || wait > MAX_WAIT || /insufficient_quota/.test(text)) throw failure(m, res.status, text)
@@ -190,7 +183,7 @@ const stream = (event: object) => sdk({ type: 'stream_event', event })
 
 // One call: streams the SDK's events while it answers, returns the whole answer.
 async function* step(m: Model, messages: ChatMessage[], tools: object[], effort: string | undefined, id: string, signal: AbortSignal) {
-  const body = { model: m.id, messages, stream: true, stream_options: { include_usage: true }, ...(tools.length && { tools }), ...((effort === 'none' ? !thinks.has(m.name) : m.effort && effort) && { reasoning_effort: effort }) }
+  const body = { model: m.id, messages, stream: true, stream_options: { include_usage: true }, ...(tools.length && { tools }), ...(m.effort && effort && { reasoning_effort: effort }) }
   const res = await send(m, body, signal)
   yield stream({ type: 'message_start', message: { id, usage: inApi(none()) } }) // the input's size comes with the last chunk
   let [text, finish] = ['', '']
