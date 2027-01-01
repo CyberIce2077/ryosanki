@@ -32,7 +32,7 @@ const query = ((q: Parameters<typeof claudeQuery>[0]) => (isProviderModel(q.opti
 // and the next turn starts fresh, the same with any provider (DECISIONS.md, 2026-12-15).
 const SDK_SETTINGS = { disableClaudeAiConnectors: true, autoMemoryEnabled: false, promptCacheTtl: '5m', autoCompactEnabled: false } as const
 // A set title: without one the CLI names every query's session with a model call of its own, never shown anywhere. Seen
-// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, rerank, summary), on the query's own
+// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, summary), on the query's own
 // model (Opus for the main query), uncached and growing with the prompt (1.35k → 8.4k a message in the benchmark).
 const TITLE = 'ryosanki'
 // Login (2026-12-20, the user picked L-B F-B from docs/login-drafts.ts): an API key saved in ~/.ryosanki/credentials.json
@@ -114,9 +114,10 @@ export function modelInfo(name: ModelName): { id: string; label: string; short: 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]
 // The jobs Ryosanki gives Claude models, each picked in /model (design B, 2026-12-13): main runs the turn; explore reads
-// and greps for it (the explore tool); summary writes one line per turn; rerank picks the past turns worth sending.
-// effort: the default for roles whose effort matters. Summary and rerank have none (removed again 2026-12-13): one short
-// step with a one-line or one-array answer, low effort changed nothing (1.97 vs 1.98 s), and the rerank test ran without.
+// and greps for it (the explore tool); summary writes one line per turn.
+// effort: the default for roles whose effort matters. Summary has none (removed again 2026-12-13): one short step with a
+// one-line answer, low effort changed nothing (1.97 vs 1.98 s). Rerank, which picked at most 3 of the past turns the search
+// found, was removed 2027-01-01: Opus answered as well with all of them (110 messages, DECISIONS.md).
 export const ROLES = {
   // Opus at medium, like Claude Code's default (the user, 2026-12-16; was Sonnet high; Opus 5.6 since 2026-12-26).
   main: { label: 'MAIN', choices: ['sonnet', 'opus'], model: 'opus', effort: 'medium' },
@@ -124,7 +125,6 @@ export const ROLES = {
   // Haiku: all 3 real asks right (Linear, Outlook, Teams), Sonnet 9–36× the cost and no faster (DECISIONS.md, 2026-12-14).
   ops: { label: 'OPS', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
   summary: { label: 'SUMMARY', choices: ['haiku', 'sonnet'], model: 'haiku' },
-  rerank: { label: 'RERANK', choices: ['haiku', 'sonnet'], model: 'haiku' },
 } as const satisfies Record<string, { label: string; choices: readonly ModelName[]; model: ModelName; effort?: Effort }>
 export type Role = keyof typeof ROLES
 // Every provider model can do every job (explore and ops need one with tools). saved: the model set for the job; a
@@ -329,7 +329,7 @@ const userMessage = (text: string, images: Image[] = []): SDKUserMessage => ({
   parent_tool_use_id: null,
 })
 
-// One call, one step, no tools: the small jobs (summaries, picking relevant turns). Throws when the call fails
+// One call, one step, no tools: the small jobs (summaries). Throws when the call fails
 // (offline, usage limit), so the caller falls back.
 async function oneShot(prompt: string, system: string, model: string, role: string) {
   for await (const m of query({
@@ -354,25 +354,6 @@ export const SUMMARY_PROMPT = 'Summarize the turn above in one line (at most 30 
 export async function summarize(text: string, model: string = EXPLORER) {
   const r = await oneShot(`${text}\n\n${SUMMARY_PROMPT}`, 'You write one-line summaries of coding-agent turns.', model, 'summary')
   return { line: r.text.split('\n')[0].replace(/^["'`]|["'`]$/g, ''), models: r.models, cost: r.cost }
-}
-
-// Which of the candidate turns help answer the question, best first, at most 3 (indexes into candidates). Replaced
-// Qwen3-Reranker-0.6B on 2026-12-13: on the 40-question set the answer was sent for 31/40 vs 24/40, first 26 vs 20,
-// noise 4/40 vs 6/40, ~1.7 s and ~$0.0004 a message (DECISIONS.md).
-export async function pickRelevant(question: string, candidates: string[], model: string = EXPLORER) {
-  const list = candidates.map((c, i) => `[${i + 1}] ${c}`).join('\n\n')
-  const r = await oneShot(
-    `Question: ${question}\n\nCandidates (past turns from this project):\n\n${list}\n\nWhich candidates contain information that helps answer the question? Reply with a JSON array of their numbers, best first, at most 3, or [] if none does. Output only the array.`,
-    'You pick which past conversation turns help answer a question. Reply with only a JSON array of candidate numbers.',
-    model,
-    'rerank',
-  )
-  return { picks: parsePicks(r.text, candidates.length), models: r.models, cost: r.cost }
-}
-// The first [...] in the reply as candidate numbers (1-based) → indexes: valid, unique, at most 3.
-export function parsePicks(reply: string, n: number) {
-  const picked = JSON.parse(reply.match(/\[[^\]]*\]/)?.[0] ?? '[]') as unknown[]
-  return [...new Set(picked.map(Number).filter(x => Number.isInteger(x) && x >= 1 && x <= n).map(x => x - 1))].slice(0, 3)
 }
 
 // A tool result over ~50KB reaches a helper as a 2KB preview naming a file in ~/.claude/projects/…/tool-results/,

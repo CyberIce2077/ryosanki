@@ -11,8 +11,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { styleText } from 'node:util'
 import { HOME, moveOld } from './home.ts'
-import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, pickRelevant, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
-import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, type ModelTokens, KEEP_TURNS, message, OLD_LINES, relatedText, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
+import { authName, checkKey, claudeTurn, CREDENTIALS, EFFORTS, envKey, login, maskKey, saveLogin, fromConn, choicesOf, modelInfo, MODELS, ROLES, summarize, type Effort, type ModelName, type Role, type Usage } from './claude.ts'
+import { assemble, calibrate, cap, costOf, historyTokens, known, RAW, KEEP_TURNS, message, OLD_LINES, relatedTokens, SUMMARY_TURNS, tokens, type Image, type Step, type ToolCall, type Turn } from './context.ts'
 import { isProviderModel, loadProviders } from './openai.ts'
 import { listProviders } from './providers.ts'
 import { onConnect } from './remote.ts'
@@ -24,7 +24,7 @@ import { check as macCheck } from './mac.ts'
 import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.ts'
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
 import { backgroundUse, SCOPES, statsRows, TABS, tally, TIMES, type View } from './stats.ts'
-import { GATE, hitLine, openStore } from './store.ts'
+import { hitLine, openStore } from './store.ts'
 import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
 // A project is the folder Ryosanki starts in, like Claude Code. Everything (sessions, project memory, task
@@ -678,26 +678,11 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   const row = (s: Step) => (steps.push(s), out(own() + stepRow(stepNumber(steps, steps.length - 1), s.kanji, s.text, s.ms, width(), s.failed) + '\n'), (afterRow = true))
   abort = new AbortController()
   // 第零段: before the main model starts, this project's past turns relevant to the message (not the last turns, which
-  // are sent anyway), at most 3, added under "# Relevant history".
+  // are sent anyway), at most 10, added under "# Relevant history"; the main model uses what helps.
   const searched = Date.now()
-  let reranked: ModelTokens[] = [] // the history search's Haiku call, counted with the turn
-  let rerankCost = 0
   ui.activity({ phase: 'running', tool: 'history', since: searched, step: 0, out: 0 }, 0)
   const vector = vectors ? (await embed([line], true).catch(() => []))[0] : undefined
-  let related = store.related(line, project, vector, turns.slice(-KEEP_TURNS).map(t => t.id!), 10, GATE.loose)
-  // The rerank model (Haiku by default) picks the turns that help, best first, at most 3; when it can't be reached
-  // (offline, usage limit) the gate alone at its stricter cut (DECISIONS.md, 2026-12-13).
-  if (related.length) {
-    // The task state's goal line first, so "open it in my browser" means this task's "it": tested on the user's
-    // first real session (2026-12-12), a game turn "open the game in my browser" fell from 0.98 to 0.17 while a
-    // question about the game asked on purpose stayed at 0.99.
-    // No state yet (the main model often sets it in the turn that asks): the previous message instead, 2026-12-13.
-    const goal = state.split('\n').find(l => l.trim())?.trim() ?? turns.at(-1)?.user.slice(0, 300)
-    const picked = await pickRelevant(goal ? `${goal}\n${line}` : line, related.map(relatedText), modelInfo(modelOf('rerank')).id).catch(() => undefined)
-    if (picked) (reranked = picked.models), (rerankCost = picked.cost)
-    related = picked ? picked.picks.map(i => related[i]) : related.filter(r => r.score >= GATE.cut)
-  }
-  related = related.slice(0, 3)
+  const related = store.related(line, project, vector, turns.slice(-KEEP_TURNS).map(t => t.id!))
   recalled = relatedTokens(related)
   showStatus()
   row({ kanji: '検索', text: related.length ? `HISTORY  ${related.length} HIT${related.length > 1 ? 'S' : ''}  TOKENS:${recalled}` : 'HISTORY  NONE', ms: Date.now() - searched, pre: true })
@@ -705,8 +690,8 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   const sent = message(memory, state, turns, line, related, jobsNote())
   let savedId = 0
   const background = backgroundUse((models, open) => store.addModels(savedId, models, costOf(models), open))
-  // The turn's usage as saved: with the history search and the background helpers that ended; no cost unless every call's is known.
-  const used = ({ added, ...u }: Usage) => ({ ...u, cost: known((u.cost ?? NaN) + rerankCost + costOf(background.models)), models: [...reranked, ...(u.models ?? []), ...background.models], ms: Date.now() - searched })
+  // The turn's usage as saved: with the background helpers that ended; no cost unless every call's is known.
+  const used = ({ added, ...u }: Usage) => ({ ...u, cost: known((u.cost ?? NaN) + costOf(background.models)), models: [...(u.models ?? []), ...background.models], ms: Date.now() - searched })
   // Ryosanki exits in the middle of the turn: the message is saved with what it used so far (claude.ts reports it first).
   let cut: Usage | undefined
   const onExit = () => {

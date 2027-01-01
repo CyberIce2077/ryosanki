@@ -136,21 +136,20 @@ While the model works, each step shows in the conversation: the live one with a 
 
 ### The main model and its helpers
 
-`/model` picks the model, and for the first three the effort, for each of five roles:
+`/model` picks the model, and for the first three the effort, for each of four roles:
 
 | Role | Default | What it does | When it runs |
 | --- | --- | --- | --- |
 | MAIN | Opus 5.6, medium | Talks to you, plans, edits the code, runs commands. The only role that changes code. | Every message |
 | EXPLORE | Haiku, low | Reads and searches the project's files, nothing else; answers with file and line references. | When the main model wants to find or understand code |
 | OPS | Haiku, low | Works with your MCP servers: email, chat, issues, the browser. Reading is free; sending or changing anything asks you first, unless you turned approvals off. | When the main model needs a connected service |
-| RERANK | Haiku | Keeps at most 3 of the past turns the local search found. | Before a message, when the search found any |
 | SUMMARY | Haiku | Writes one line per finished turn; older turns are sent as these lines. | In the background, after a turn |
 
 Background helpers are EXPLORE or OPS running while the main model goes on.
 
 - **MAIN:** Opus for hard work, Sonnet for cheaper and faster work, or a [model of your own](#other-providers).
 - **The others:** Haiku is enough. In a small test of OPS, Sonnet gave the same answers at 9 to 36 times the cost.
-- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set all five roles to its model.
+- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set all four roles to its model.
 
 A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
 
@@ -210,7 +209,7 @@ Or have it done for you: ask "Set up an AI provider for me on my Linux box with 
 
 The models then show up in `/model`; `/model openrouter/vendor/model-name` picks the main one directly. Helpers you never chose a model for go with it; once you have saved the picker, each job keeps the model shown there, so change the ones on Haiku too if you have no Claude login. Changes to the file count from the next message.
 
-A local server that answers one request at a time makes the jobs wait for each other: a background helper or a summary holds up your next message. Summaries and history picks ask the model not to think, so they stay short. llama.cpp's router needs the model loaded first (`/models/load`, or start it with autoload).
+A local server that answers one request at a time makes the jobs wait for each other: a background helper or a summary holds up your next message. Summaries ask the model not to think, so they stay short. llama.cpp's router needs the model loaded first (`/models/load`, or start it with autoload).
 
 ### Long work
 
@@ -244,7 +243,7 @@ The main model can write skills too: after work that took several attempts, a co
 
 Everything goes into one SQLite database, `~/.ryosanki/ryosanki.db`: the conversations (everything the chat showed, commands included, so a resumed session looks exactly as it did), the project memory and each session's task state, with every update kept as history. Nothing lands in the project's repo. On exit Ryosanki prints how to resume. Each session is an episode of its folder: resuming one opens with its title card (`第参話` = the folder's third session), and the picker lists sessions by episode.
 
-Search is hybrid: keywords (SQLite FTS5) and meaning (a small local embedding model, [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), 37MB, MIT, downloaded on first run to `~/.ryosanki/models/`, pinned and checked by SHA-256), merged by rank; the vectors live in the same database ([sqlite-vec](https://github.com/asg017/sqlite-vec)). Before each message Ryosanki looks for relevant turns in this folder's past sessions (step `第零段 検索 HISTORY`), and a helper model keeps only the ones that help, at most 3.
+Search is hybrid: keywords (SQLite FTS5) and meaning (a small local embedding model, [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), 37MB, MIT, downloaded on first run to `~/.ryosanki/models/`, pinned and checked by SHA-256), merged by rank; the vectors live in the same database ([sqlite-vec](https://github.com/asg017/sqlite-vec)). Before each message Ryosanki looks for relevant turns in this folder's past sessions (step `第零段 検索 HISTORY`) and adds up to 10 of them; the main model uses the ones that help.
 
 ### The screen
 

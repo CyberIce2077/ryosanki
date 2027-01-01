@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEdits, askUser, failedAnswer, grep, inside, looker, opensProjectFile, parsePicks, readImage, readView, replace, savedView, stepTokens, usedSince } from './claude.ts'
+import { applyEdits, askUser, failedAnswer, grep, inside, looker, opensProjectFile, readImage, readView, replace, savedView, stepTokens, usedSince } from './claude.ts'
 import { execFileSync } from 'node:child_process'
 import { looksRead } from './mcp.ts'
 
@@ -80,13 +80,6 @@ test('open runs without asking for pages, images and documents of the project, n
   for (const c of ['open page.html', 'open ./page.html', `open ${dir}/page.html`, 'open "my shot.PNG"', "open 'my shot.PNG' sub/a-b.pdf"]) assert.ok(opensProjectFile(dir, c), c)
   for (const c of ['open run.command', 'open x.terminal', 'open X.app', 'open s.py', 'open noext', 'open dir.html', 'open .', 'open', 'open missing.html', 'open ../out.html', 'open link.html', 'open sneaky.html',
     'open page.html run.command', 'open -a Terminal page.html', 'open "-a.html"', 'open https://example.com/page.html', 'open "file:page.html"', 'open page.html; rm x', 'open page.html && ls', 'open page.html\nrm x', 'open page.html | sh', 'open "$(rm x).html"', 'open "`id`.html"', 'open *.html', 'open ~/page.html', 'open page.html > x', 'open page.html &', 'reopen page.html']) assert.ok(!opensProjectFile(dir, c), c)
-})
-
-test('parsePicks reads the rerank model\'s array: valid, unique, at most 3', () => {
-  assert.deepEqual(parsePicks('[2, 1]', 5), [1, 0])
-  assert.deepEqual(parsePicks('Here: [3, 3, 9, 0, 1, 2, 4]', 5), [2, 0, 1])
-  assert.deepEqual(parsePicks('[]', 5), [])
-  assert.deepEqual(parsePicks('none', 5), [])
 })
 
 test('looksRead: reads run free, writes and unknown tools ask', () => {

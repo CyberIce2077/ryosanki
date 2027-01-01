@@ -1,8 +1,7 @@
 // Ryosanki's local models, through node-llama-cpp, each in a child process forked on demand. Native and GPU memory
 // only comes back when a process exits (DECISIONS.md, round 4), so Ryosanki itself stays at ~40MB.
 // - Search child: bge-small-en-v1.5 (embeddings for hybrid search); exits after a minute idle.
-//   (The reranker, Qwen3-Reranker-0.6B, and the summary model, MiniCPM5-2B, were replaced by Haiku on 2026-12-13:
-//   pickRelevant() and summarize() in claude.ts.)
+//   (The summary model, MiniCPM5-2B, was replaced by Haiku on 2026-12-13: summarize() in claude.ts.)
 // It exits as soon as Ryosanki does. This file is the client functions Ryosanki imports, and the child when run as main.
 import { fork, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'

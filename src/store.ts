@@ -20,9 +20,9 @@ export const hitLine = (h: Hit) => `${h.date} · "${h.title.length > 40 ? h.titl
 
 // Automatic retrieval's relevance gate without a model (test round 2026-12-12, DECISIONS.md): a turn is a
 // candidate when its best cosine + 0.01 × its bm25 passes the cut. Scores per turn (the FTS row is the whole turn).
-// cut: alone (≈34/40 answerable through, noise on ≈6–13/40 no-answer); loose: in front of the rerank model, which
-// removes the noise, so more answers get through (a message with instructions in it scores lower).
-export const GATE = { bm25: 0.01, cut: 0.72, loose: 0.66 }
+// cut: low, so few right turns are missed (85% sent; 66% at 0.72 and top 3); useless ones get through too, and the main
+// model ignores them: none of 110 answers was misled (2027-01-01).
+export const GATE = { bm25: 0.01, cut: 0.66 }
 export const gateScore = (c: { cos: number; bm: number }) => c.cos + GATE.bm25 * c.bm
 
 // Common words left out of keyword queries (they match nearly everything).
@@ -333,11 +333,11 @@ export function openStore(file: string) {
   }
 
   // Automatic retrieval: this project's turns that pass the gate (cut), best first, at most limit, minus the
-  // ones already in the prompt (exclude: the last turns' ids), with their scores for a re-ranker.
-  function related(query: string, project: string, vector: Int8Array | undefined, exclude: number[] = [], limit = 20, cut = GATE.cut) {
+  // ones already in the prompt (exclude: the last turns' ids), with their scores.
+  function related(query: string, project: string, vector: Int8Array | undefined, exclude: number[] = [], limit = 10) {
     const skip = new Set(exclude)
     return rank(query, project, vector)
-      .filter(c => !skip.has(c.id) && gateScore(c) >= cut)
+      .filter(c => !skip.has(c.id) && gateScore(c) >= GATE.cut)
       .slice(0, limit)
       .map(c => {
         const { date, title, user, reply } = turnRow.get(c.id) as TurnRow

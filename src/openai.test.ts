@@ -57,7 +57,7 @@ registerHooks({
   const as = async function* () { for await (const m of inner) yield m.type === 'result' ? { ...m, modelUsage: { [q.options.model]: m.modelUsage['mock/org/big'] } } : m }
   return Object.assign(as(), { getContextUsage: () => inner.getContextUsage() })
 }
-const { choicesOf, claudeTurn, fromConn, grep, inside, modelInfo, pickRelevant, summarize } = await import('./claude.ts')
+const { choicesOf, claudeTurn, fromConn, grep, inside, modelInfo, summarize } = await import('./claude.ts')
 const { costOf } = await import('./context.ts')
 const { backgroundUse, tally } = await import('./stats.ts')
 const { openStore } = await import('./store.ts')
@@ -234,7 +234,7 @@ test('the step limit hands over, the loop check stops', async () => {
   assert.match(r.error!, /^Loop check: RECALL same ran 3 times/)
 })
 
-test('explore, ops, summary and rerank run on a provider too', async () => {
+test('explore, ops and summary run on a provider too', async () => {
   const conn = {
     name: 'mail', source: 'user', config: {}, status: 'connected', reads: ['list_mail'],
     tools: [{ name: 'list_mail', description: 'List', inputSchema: { type: 'object' } }, { name: 'send_mail', description: 'Send', inputSchema: { type: 'object' } }],
@@ -254,9 +254,8 @@ test('explore, ops, summary and rerank run on a provider too', async () => {
   assert.deepEqual(r.log.asks, ['send_mail to: a']) // reading is free, sending asks
   assert.deepEqual(r.usage!.models!.map(m => m.role), ['main', 'explore', 'ops'])
   assert.equal(r.usage!.cost, undefined) // the helpers' model has no price
-  script = [say('"Did a thing"'), say('[2]')]
+  script = [say('"Did a thing"')]
   assert.equal((await summarize('t', 'mock/plain')).line, 'Did a thing')
-  assert.deepEqual((await pickRelevant('q', ['a', 'b'], 'mock/plain')).picks, [1])
   assert.equal(asked.at(-1)!.body.tools, undefined)
 })
 
