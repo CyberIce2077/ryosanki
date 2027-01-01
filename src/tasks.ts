@@ -1,5 +1,5 @@
 // Background helper tasks (provider-neutral; 2026-12-15, picked S-A P-B D-A C-A from docs/helpers-drafts.ts): the main
-// model hands a whole task to a helper model (explore or ops) that works on its own while the user keeps talking, like
+// model hands a whole task to a helper model (ops) that works on its own while the user keeps talking, like
 // Claude Code's background agents. Its steps show in the panel (D-A) like the main model's; when it ends, Ryosanki gives
 // the main model its answer (main.ts). A task lives inside Ryosanki: it stops when Ryosanki exits.
 export const MAX_RUNNING = 3 // at once; the rest wait as QUEUED (the default proposed with the drafts)
@@ -52,7 +52,7 @@ function finish(t: Task, answer: string, failed: boolean, tokens: number) {
   if (next && running() < MAX_RUNNING) begin(next)
 }
 
-// who: the helper and its servers (EXPLORE, OPS · LINEAR); title: the main model's few words for the user.
+// who: the helper and its servers (OPS · LINEAR); title: the main model's few words for the user.
 export function startTask(o: { who: string; title: string; brief: string; model: string; run: Task['run'] }) {
   const t: Task = { ...o, id: tasks.size + 1, queued: Date.now(), steps: [], last: 0, tokens: 0, abort: new AbortController() }
   tasks.set(t.id, t)

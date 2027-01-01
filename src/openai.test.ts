@@ -79,7 +79,7 @@ async function turn(models: Models = {}, on: Partial<Events> = {}, abort = new A
     activity: () => {}, thought: t => log.thoughts.push(t), text: t => (log.text += t), tool: () => {},
     ask: async (name, detail) => (log.asks.push(`${name} ${detail}`), { ok: true }), approve: () => {}, choose: async qs => qs.map(() => undefined), background: () => {}, exit: () => {},
     memory: () => {}, state: t => (log.state = t), recall: async () => 'none', open: () => undefined, take: () => [], notice: t => log.notices.push(t), ...on,
-  }, abort, images, { model: 'mock/org/big', effort: 'high', explorer: 'mock/plain', ...models })
+  }, abort, images, { model: 'mock/org/big', effort: 'high', ...models })
   return { ...r, log }
 }
 const results = (n: number) => asked[n].body.messages.filter((m: Json) => m.role === 'tool').map((m: Json) => m.content)
@@ -234,25 +234,25 @@ test('the step limit hands over, the loop check stops', async () => {
   assert.match(r.error!, /^Loop check: RECALL same ran 3 times/)
 })
 
-test('explore and ops run on a provider too', async () => {
-  const conn = {
-    name: 'mail', source: 'user', config: {}, status: 'connected', reads: ['list_mail'],
-    tools: [{ name: 'list_mail', description: 'List', inputSchema: { type: 'object' } }, { name: 'send_mail', description: 'Send', inputSchema: { type: 'object' } }],
-    client: { callTool: async (p: { name: string }) => ({ content: [{ type: 'text', text: p.name === 'list_mail' ? 'm'.repeat(60_000) : 'sent' }] }) } as unknown as Client,
-  } as unknown as Parameters<typeof fromConn>[0]
+const mail = {
+  name: 'mail', source: 'user', config: {}, status: 'connected', reads: ['list_mail'],
+  tools: [{ name: 'list_mail', description: 'List', inputSchema: { type: 'object' } }, { name: 'send_mail', description: 'Send', inputSchema: { type: 'object' } }],
+  client: { callTool: async (p: { name: string }) => ({ content: [{ type: 'text', text: p.name === 'list_mail' ? 'm'.repeat(60_000) : 'sent' }] }) } as unknown as Client,
+} as unknown as Parameters<typeof fromConn>[0]
+const mailOps = (model: string): Models['ops'] => ({ servers: [fromConn(mail)], model, effort: 'low' })
+
+test('ops runs on a provider too', async () => {
   script = [
-    use('explore', { question: 'where?' }), use('grep', { pattern: 'alpha' }), say('a.txt:1'),
     use('ops', { task: 'mail', servers: ['mail'] }), use('mcp__mail__list_mail', {}), use('mcp__mail__send_mail', { to: 'a' }), say('sent it'),
     say('done'),
   ]
-  const r = await turn({ ops: { servers: [fromConn(conn)], model: 'mock/plain', effort: 'low' } })
+  const r = await turn({ ops: mailOps('mock/plain') })
   assert.equal(r.reply, 'done')
-  assert.deepEqual(r.tools.map(t => t.name), ['explore', 'ops'])
-  assert.match(results(2)[0], /^a\.txt:1: alpha/)
-  assert.ok(r.tools[1].output.startsWith('sent it') && r.tools[1].output.includes('m'.repeat(60_000))) // the whole result is kept
-  assert.match(results(5)[0], /^<persisted-output>/) // the helper saw a preview
+  assert.deepEqual(r.tools.map(t => t.name), ['ops'])
+  assert.ok(r.tools[0].output.startsWith('sent it') && r.tools[0].output.includes('m'.repeat(60_000))) // the whole result is kept
+  assert.match(results(2)[0], /^<persisted-output>/) // the helper saw a preview
   assert.deepEqual(r.log.asks, ['send_mail to: a']) // reading is free, sending asks
-  assert.deepEqual(r.usage!.models!.map(m => m.role), ['main', 'explore', 'ops'])
+  assert.deepEqual(r.usage!.models!.map(m => m.role), ['main', 'ops'])
   assert.equal(r.usage!.cost, undefined) // the helpers' model has no price
 })
 
@@ -271,20 +271,20 @@ async function saved(models: Models, abort = new AbortController(), on: Partial<
 const near = (a: number | undefined, b: number) => assert.ok(Math.abs(a! - b) < 1e-12, `${a} is not ${b}`)
 
 test('Claude with an unpriced provider helper, and the reverse: no total, the known calls keep their price, + in /stats', async () => {
-  for (const [model, explorer] of [[CLAUDE, 'mock/plain'], ['mock/plain', CLAUDE]]) {
-    script = [use('explore', { question: 'q' }), say('found'), say('done')]
-    const { r, usage, stats } = await saved({ model, explorer })
+  for (const [model, helper] of [[CLAUDE, 'mock/plain'], ['mock/plain', CLAUDE]]) {
+    script = [use('ops', { task: 'q', servers: ['mail'] }), say('found'), say('done')]
+    const { r, usage, stats } = await saved({ model, ops: mailOps(helper) })
     assert.equal(r.reply, 'done')
     const u = usage()
     assert.ok(!('cost' in u)) // not null, not 0
-    assert.deepEqual(u.models!.map(m => [m.role, m.model, 'cost' in m]), [['main', model, model === CLAUDE], ['explore', explorer, explorer === CLAUDE]])
+    assert.deepEqual(u.models!.map(m => [m.role, m.model, 'cost' in m]), [['main', model, model === CLAUDE], ['ops', helper, helper === CLAUDE]])
     const known = model === CLAUDE ? (200 * 1 + 20 * 10) / 1e6 : (100 * 1 + 10 * 10) / 1e6
     near(u.models!.find(m => m.model === CLAUDE)!.cost, known)
     assert.deepEqual(stats().more, { tokens: false, time: false })
   }
   // Both priced: a whole total, without +.
-  script = [use('explore', { question: 'q' }), say('found'), say('done')]
-  const { usage, stats } = await saved({ model: CLAUDE, explorer: 'mock/org/big' })
+  script = [use('ops', { task: 'q', servers: ['mail'] }), say('found'), say('done')]
+  const { usage, stats } = await saved({ model: CLAUDE, ops: mailOps('mock/org/big') })
   near(usage().cost, (300 * 1 + 30 * 10) / 1e6)
 })
 
@@ -292,14 +292,14 @@ test('an unpriced provider helper that ends after its turn takes the total away,
   let finish = () => {}
   // The main model's next step and the helper's first one come in either order.
   const either = (res: ServerResponse, body: Json) => (body.model === 'plain' ? void (finish = () => say('late')(res)) : say('done')(res))
-  script = [use('delegate', { helper: 'explore', task: 't', description: 'd' }), either, either]
-  const { usage, stats } = await saved({ model: CLAUDE, explorer: 'mock/plain' })
+  script = [use('delegate', { task: 't', description: 'd', servers: ['mail'] }), either, either]
+  const { usage, stats } = await saved({ model: CLAUDE, ops: mailOps('mock/plain') })
   const known = usage().cost!
   near(known, (200 * 1 + 20 * 10) / 1e6)
   assert.equal(usage().open, 1)
   finish()
   for (let i = 0; i < 100 && usage().open; i++) await new Promise(ok => setTimeout(ok, 20))
-  assert.deepEqual([usage().open, 'cost' in usage(), usage().models!.map(m => [m.role, 'cost' in m])], [0, false, [['main', true], ['explore', false]]])
+  assert.deepEqual([usage().open, 'cost' in usage(), usage().models!.map(m => [m.role, 'cost' in m])], [0, false, [['main', true], ['ops', false]]])
   assert.deepEqual(stats().more, { tokens: false, time: false })
 
   for (const model of [CLAUDE, 'mock/plain']) {
@@ -330,7 +330,7 @@ test('models without tools or images', async () => {
   assert.match(asked[0].body.messages[1].content, /can't see images[\s\S]*hello/)
   await turn({}, {}, undefined, image)
   assert.equal(asked[1].body.messages[1].content[0].image_url.url, 'data:image/png;base64,AAAA')
-  assert.ok(!choicesOf('explore').includes('mock/mute') && choicesOf('main').includes('mock/mute'))
+  assert.ok(!choicesOf('ops').includes('mock/mute') && choicesOf('main').includes('mock/mute'))
   assert.equal(choicesOf('main', 'gone/x').at(-1), 'gone/x') // never replaced by Claude in silence
   assert.deepEqual([modelInfo('mock/org/big').backend, modelInfo('mock/org/big').label], ['MOCK', 'ORG/BIG'])
 })

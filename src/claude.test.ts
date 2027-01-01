@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEdits, askUser, failedAnswer, grep, inside, looker, opensProjectFile, readImage, readView, replace, savedView, stepTokens, usedSince } from './claude.ts'
+import { applyEdits, askUser, failedAnswer, grep, inside, opensProjectFile, readImage, readView, replace, savedView, stepTokens, usedSince } from './claude.ts'
 import { execFileSync } from 'node:child_process'
 import { looksRead } from './mcp.ts'
 
@@ -156,20 +156,4 @@ test('login: a saved key is used, kept when switching to the subscription, reada
   assert.equal(run("c.saveLogin({ method: 'subscription', key: c.login().key }); console.log(c.authName(), c.login().key)"), 'CLAUDE SUBSCRIPTION sk-ant-api03-abcdefgh3f9a')
   run("c.saveLogin({ method: 'subscription' })")
   assert.equal(existsSync(join(HOME, '.ryosanki', 'credentials.json')), false)
-})
-
-test('explore: a missing path is answered with what is there, a repeated call with a note', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ryosanki-'))
-  mkdirSync(join(dir, 'lib'))
-  writeFileSync(join(dir, 'lib', 'a.js'), 'hello')
-  const look = looker(dir), find = (pattern: string, path?: string) => look({ pattern, path } as { path?: string }, () => grep(dir, pattern, path))
-  const missing = find('hello', 'src/app.ts')
-  assert.match(missing, /there is no src\/app\.ts in this project[^]*lib\//)
-  assert.ok(!missing.includes(dir)) // no absolute path
-  assert.match(find('hello', 'src/app.ts'), /already made this exact call/)
-  assert.equal(find('hello'), 'lib/a.js:1: hello')
-  assert.match(find('hello'), /already made this exact call/)
-  writeFileSync(join(dir, 'lib', 'a.js'), 'hello you')
-  assert.equal(find('hello'), 'lib/a.js:1: hello you') // changed meanwhile: the new result
-  assert.match(find('x', '..'), /outside the project/)
 })

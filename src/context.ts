@@ -37,7 +37,7 @@ export const during = (steps: Step[] = []) => steps.flatMap(s => (s.said ? [`use
 // What the turn cost, from the backend: input over all steps, of it cached (read from the cache) and written (cache
 // writes), output (of it thinking), steps, the first step's input, and the SDK's cost estimate at API prices (USD).
 // written, thinking and cost are missing on turns from before 2026-12-13.
-// models (2026-12-14, for /stats): every model the turn used, by its job (main, explore, ops; rerank and summary until 2027-01-01); input
+// models (2026-12-14, for /stats): every model the turn used, by its job (main, ops; explore, rerank and summary until 2027-01-01); input
 // counts everything read (cached and written included). ms: the turn's wall time, history search included.
 // cost: its API price, where the backend gives one. partial: cut off before its final numbers, counted from its finished
 // steps. background: a delegated helper's, added to the turn that started it when the helper ended.
@@ -48,7 +48,7 @@ export const costOf = (models: ModelTokens[]) => models.reduce((n, m) => n + (m.
 export const known = (cost: number) => (Number.isFinite(cost) ? cost : undefined)
 export type Usage = { input: number; cached: number; written?: number; output: number; thinking?: number; steps: number; start: number; cost?: number; helper?: { input: number; output: number; cost: number }; models?: ModelTokens[]; ms?: number; partial?: boolean; open?: number } // partial: a cut-off turn, counted from its steps; open: background helpers it started whose tokens aren't in models yet
 // What the turn used, split as shown under each reply (2026-12-14, the user picked MAIN + HELPERS): main = the main
-// model's query (its own model and the SDK's small call), helpers = explore, ops; cached = the share
+// model's query (its own model and the SDK's small call), helpers = ops (and explore, before); cached = the share
 // of all of it read from the cache. Turns from before the per-model record: main + the helpers' total.
 export function turnTokens(u: Usage) {
   if (!u.models?.length) {

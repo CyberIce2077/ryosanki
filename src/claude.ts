@@ -32,7 +32,7 @@ const query = ((q: Parameters<typeof claudeQuery>[0]) => (isProviderModel(q.opti
 // and the next turn starts fresh, the same with any provider (DECISIONS.md, 2026-12-15).
 const SDK_SETTINGS = { disableClaudeAiConnectors: true, autoMemoryEnabled: false, promptCacheTtl: '5m', autoCompactEnabled: false } as const
 // A set title: without one the CLI names every query's session with a model call of its own, never shown anywhere. Seen
-// through a logging proxy on 2026-12-21: one per query (the main one, explore, ops, the summaries then), on the query's own
+// through a logging proxy on 2026-12-21: one per query (the main one, ops, and explore and the summaries then), on the query's own
 // model (Opus for the main query), uncached and growing with the prompt (1.35k → 8.4k a message in the benchmark).
 const TITLE = 'ryosanki'
 // Login (2026-12-20, the user picked L-B F-B from docs/login-drafts.ts): an API key saved in ~/.ryosanki/credentials.json
@@ -113,25 +113,23 @@ export function modelInfo(name: ModelName): { id: string; label: string; short: 
 }
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]
-// The jobs Ryosanki gives Claude models, each picked in /model (design B, 2026-12-13): main runs the turn; explore reads
-// and greps for it (the explore tool); ops works with
-// the connected services. Removed 2027-01-01, Opus answered as well without them (DECISIONS.md): rerank, which picked at most
-// 3 of the past turns the search found, and summary, which wrote one line per turn (lineOf in context.ts does).
+// The jobs Ryosanki gives Claude models, each picked in /model (design B, 2026-12-13): main runs the turn; ops works with
+// the connected services. Removed 2027-01-01, the main model did as well without them (DECISIONS.md): rerank, which picked at
+// most 3 of the past turns the search found; summary, which wrote one line per turn (lineOf in context.ts does); explore, which
+// read and grepped the project for it (Opus and Qwen4 read the files again themselves after nearly every answer).
 export const ROLES = {
   // Opus at medium, like Claude Code's default (the user, 2026-12-16; was Sonnet high; Opus 5.6 since 2026-12-26).
   main: { label: 'MAIN', choices: ['sonnet', 'opus'], model: 'opus', effort: 'medium' },
-  explore: { label: 'EXPLORE', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
   // Haiku: all 3 real asks right (Linear, Outlook, Teams), Sonnet 9–36× the cost and no faster (DECISIONS.md, 2026-12-14).
   ops: { label: 'OPS', choices: ['haiku', 'sonnet'], model: 'haiku', effort: 'low' },
 } as const satisfies Record<string, { label: string; choices: readonly ModelName[]; model: ModelName; effort: Effort }>
 export type Role = keyof typeof ROLES
-// Every provider model can do every job (explore and ops need one with tools). saved: the model set for the job; a
+// Every provider model can do every job (ops needs one with tools). saved: the model set for the job; a
 // provider's stays even when it's gone from the file, so its error says so and nothing moves to Claude unasked.
 export const choicesOf = (r: Role, saved?: string): ModelName[] =>
-  [...new Set<ModelName>([...ROLES[r].choices, ...loadProviders().models.filter(m => m.tools || (r !== 'explore' && r !== 'ops')).map(m => m.name), ...(isProviderModel(saved) ? [saved] : [])])]
+  [...new Set<ModelName>([...ROLES[r].choices, ...loadProviders().models.filter(m => m.tools || r !== 'ops').map(m => m.name), ...(isProviderModel(saved) ? [saved] : [])])]
 export const DEFAULT_MODEL: keyof typeof MODELS = ROLES.main.model
 export const DEFAULT_EFFORT: Effort = ROLES.main.effort
-export const EXPLORER = MODELS[ROLES.explore.model].id
 const READ_LINES = 500 // a read shows this many lines from offset; the model pages with offset
 
 // input/cached/output: the whole turn. start: what the first step sent (Ryosanki's call plus the SDK's fixed
@@ -177,15 +175,14 @@ export type Events = {
 }
 // handover: why the turn should go on in a new one (the step limit, the context window), when it should.
 export type Result = { reply: string; final?: string; tools: ToolCall[]; usage?: Usage; error?: string; handover?: string }
-// Which Claude models do the work: model runs the steps; explorer: a cheaper model behind an explore tool that reads
-// and greps the project and returns only its answer (none: no explore tool). The advisor option (a stronger model
+// Which models do the work: model runs the steps. The advisor option (a stronger model
 // consulted mid-turn) was tested and removed on 2026-12-13: it cost about as much as Opus alone.
 // ops: the helpers for work outside the code (email, chat, issues, the browser), with the servers findServers found.
 // skillsOff: skills turned off in /skills; approved: the project's 常時 approvals (patterns), as they are now.
 // saveSkills: offer save_skill (someone is there to approve, and it's on in /settings).
 // bypass: approvals are off, so bash is described that way (2026-12-24: the main model avoided curl "because bash needs approval").
 // computer: the Mac tool, offered only while on in /computer; may: an app's access (never: refused, ask: the 提訴 request).
-export type Models = { effort?: Options['effort']; model?: string; explorer?: string | null; explorerEffort?: Effort; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; addProviders?: boolean; moveSlow?: boolean; bypass?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
+export type Models = { effort?: Options['effort']; model?: string; ops?: { servers: OpsServer[]; model: string; effort: Effort }; skillsOff?: string[]; approved?: () => string[]; saveSkills?: boolean; addProviders?: boolean; moveSlow?: boolean; bypass?: boolean; loopCheck?: boolean; computer?: ComputerAccess }
 export type ComputerAccess = { may: (app: string, act: boolean) => 'yes' | 'ask' | 'never'; grant: (app: string, always: boolean) => void; used: (app: string) => void }
 
 // A path inside the project folder, or an error: write and edit stay in the folder Ryosanki started in.
@@ -361,50 +358,12 @@ const usedOf = (models: ModelTokens[]) => models.reduce((n, m) => ({ ...n, input
 const atWork = new Set<() => void>()
 process.on('exit', () => atWork.forEach(save => save()))
 
-// A helper: a cheaper model in its own query, own steps, own small context, with only the tools its job needs; the
-// main model gets its answer. used: its tokens and the SDK's API-price estimate, added to the turn's usage.
-// watch: sees every message (a background task turns them into its steps).
-type Worker = { role: string; prompt: string; system: string; model: string; effort: Effort; cwd: string; abort: AbortController; options: Partial<Options>; watch?: (m: SDKMessage) => void }
-async function worker({ role, prompt, system, model, effort, cwd, abort, options, watch }: Worker) {
-  let answer = ''
-  let models: ModelTokens[] | undefined
-  const steps = stepTokens(role, model)
-  let error: unknown // thrown by the caller, after it recorded the tokens
-  const raw: string[] = [] // its tool results, saved with the answer (open output N) but not sent to the main model
-  let notes = '' // its latest text, for when it runs out of steps
-  try {
-    for await (const m of query({
-      prompt,
-      options: {
-        model, effort, systemPrompt: system, cwd, tools: [], strictMcpConfig: true, settingSources: [],
-        settings: SDK_SETTINGS, persistSession: false, title: TITLE, abortController: abort, maxTurns: 20, env: sdkEnv(),
-        ...options,
-      },
-    })) {
-      watch?.(m)
-      steps.add(m)
-      notes = textOf(m) || notes
-      if (m.type === 'user' && Array.isArray(m.message.content))
-        for (const b of m.message.content)
-          if (b.type === 'tool_result') raw.push(saved(typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n')))
-      if (m.type === 'result') {
-        models = tokensOf(role, m.modelUsage)
-        answer = m.subtype === 'success' ? m.result : failedAnswer(m.subtype, notes, 'worker')
-      }
-    }
-  } catch (e) {
-    error = e
-  }
-  models ??= steps.models(abort.signal.aborted)
-  return { answer, used: usedOf(models), raw, models, error }
-}
-
 // A helper that ended without its answer. Out of steps, it still read things: its last notes and its full output
 // keep the main model from reporting "no results" or searching again (2026-12-18: helper 2 read a dozen pages, said nothing).
-export const failedAnswer = (subtype: string, notes: string, who = 'helper') =>
+export const failedAnswer = (subtype: string, notes: string) =>
   subtype === 'error_max_turns'
-    ? `${who} failed: it used all its steps before answering.${notes ? ` Its last notes: ${notes.slice(-1500)}` : ''} What it read is in its full output: open that before searching again.`
-    : `${who} failed: ${subtype}`
+    ? `helper failed: it used all its steps before answering.${notes ? ` Its last notes: ${notes.slice(-1500)}` : ''} What it read is in its full output: open that before searching again.`
+    : `helper failed: ${subtype}`
 const textOf = (m: SDKMessage) => (m.type === 'assistant' ? m.message.content.flatMap(b => (b.type === 'text' ? [b.text] : [])).join('\n').trim() : '')
 
 // The ask tool's input (the main model's and the ops helper's) and the answers as the text the model reads.
@@ -629,62 +588,15 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
   return { answer, used: usedOf(models), raw, models, kept }
 }
 
-// The explorer: a helper with read and grep only.
-const EXPLORE_HINT = 'To find or understand code, ask explore first instead of reading and grepping yourself: a faster model does the looking and only its answer enters your context. Read yourself only the lines you are about to edit.'
-const EXPLORE_MAX = 4000 // characters of the answer the main model sees
-// Small models guess paths and then repeat the same failing call until their steps are gone (2026-12-29): a path that isn't
-// there is answered with what is, and a repeated call with the same result says so instead of giving it again.
-export function looker(cwd: string) {
-  const before = new Map<string, string>()
-  return (args: { path?: string }, run: () => string) => {
-    let out
-    try { out = run() } catch (e) {
-      out = `Error: ${(e as Error).message}`
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') try { out = `Error: there is no ${args.path} in this project. Its top level:\n${page(readView(inside(cwd, '.')).split('\n'), 0, 60, 'the rest: read .')}\nUse only paths you have seen in a result, or grep without a path to search everything.` } catch {}
-    }
-    const key = JSON.stringify(args)
-    if (before.get(key) === out) return 'You already made this exact call and the result is the same. Try another pattern or path, or answer with what you have.'
-    before.set(key, out)
-    return out
-  }
-}
-function explore(question: string, cwd: string, model: string, effort: Effort, abort: AbortController, skills: Skill[], watch?: (m: SDKMessage) => void) {
-  const role = forAgent(skills, 'explore')
-  const look = looker(cwd)
-  const server = createSdkMcpServer({
-    name: 'files',
-    version: '1',
-    tools: [
-      tool('read', 'Read a file (numbered lines, 500 at a time; page with offset) or list a directory.',
-        { path: z.string(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).optional() },
-        async a => ({ content: [{ type: 'text' as const, text: look(a, () => readView(inside(cwd, a.path), a.offset, a.limit)) }] })),
-      tool('grep', 'Find lines matching a regular expression (case-insensitive) in a file or folder: path:line: text.',
-        { pattern: z.string(), path: z.string().optional().describe('a file or folder seen in an earlier result; leave out to search the whole project') },
-        async a => ({ content: [{ type: 'text' as const, text: look(a, () => grep(cwd, a.pattern, a.path)) }] })),
-      ...skillTool(role.onDemand),
-    ].filter(t => !role.denied(t.name)),
-  })
-  return worker({
-    role: 'explore',
-    prompt: `${question}
-
-Answer only what was asked, briefly, with file:line references and the exact code lines that matter.`,
-    system: role.system,
-    model, effort, cwd, abort,
-    options: { mcpServers: { files: server }, allowedTools: ['mcp__files__read', 'mcp__files__grep', 'mcp__files__skill'] },
-    watch,
-  })
-}
-
 // A background helper's steps for the panel (D-A), from its messages: a tool call shows as live until its result comes
 // back, then it's a finished step; a thinking block is a step of its own.
-const HELPER_KANJI: Record<string, string> = { read: '解析', read_saved: '解析', grep: '探索', ToolSearch: '探索', ask: '質問', skill: '技能' }
+const HELPER_KANJI: Record<string, string> = { read_saved: '解析', ToolSearch: '探索', ask: '質問', skill: '技能' }
 function stepsOf(ctl: TaskCtl) {
   const open = new Map<string, [string, string]>()
   let counted = ''
   const label = (name: string, input: Record<string, unknown>) => {
     const bare = name.slice(name.lastIndexOf('__') + 2)
-    const server = name.startsWith('mcp__') && !name.startsWith('mcp__files__') && !name.startsWith('mcp__ryosanki__') ? name.slice(5, name.lastIndexOf('__')).toUpperCase() + ' ' : ''
+    const server = name.startsWith('mcp__') && !name.startsWith('mcp__ryosanki__') ? name.slice(5, name.lastIndexOf('__')).toUpperCase() + ' ' : ''
     const first = Object.values(input).find(v => typeof v === 'string') as string | undefined
     return [HELPER_KANJI[bare] ?? '作戦', `${server}${server ? bare : bare.toUpperCase()}${first ? `  ${first.split('\n')[0].slice(0, 80)}` : ''}`] as [string, string]
   }
@@ -708,13 +620,13 @@ const modelLabel = (id: string) => Object.values(MODELS).find(m => m.id === id)?
 const tokensIn = (ms: ModelTokens[]) => ms.reduce((n, m) => n + m.input + m.output, 0)
 
 export async function claudeTurn(prompt: string, cwd: string, events: Events, abort: AbortController, images: Image[] = [], models: Models = {}): Promise<Result> {
-  const { effort = DEFAULT_EFFORT, model = MODELS[DEFAULT_MODEL].id, explorer = EXPLORER, explorerEffort = ROLES.explore.effort, ops: opsHelper } = models
+  const { effort = DEFAULT_EFFORT, model = MODELS[DEFAULT_MODEL].id, ops: opsHelper } = models
   const servers = opsHelper?.servers ?? []
   const skills = [...loadSkills(cwd, models.skillsOff), ...(models.approved ? [approvedSkill(models.approved)] : [])]
   const seenSkills = new Set<string>() // the skills whose text it read this turn (save_skill)
   const tried = hardWon() // after several failed commands, a word about save_skill
   const main = forAgent(skills, 'main') // its job description (built-in skills/main + the user's) and tool rules
-  let helper = { input: 0, output: 0, cost: 0 } // the helpers' calls this turn (explore, ops)
+  let helper = { input: 0, output: 0, cost: 0 } // the helpers' calls this turn
   // This turn's ops outputs in full, as "ops 1", "ops 2" (saved ones get "output N" handles after the turn).
   const opsOut: string[] = []
   const lookup = (handle: string) => {
@@ -842,14 +754,6 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
       tool('job', 'A background job started with bash: what it printed since you last looked, and whether it is still running; stop: true ends it and everything it started. Output is cut to its first and last 50 lines.',
         { id: z.number().int(), stop: z.boolean().optional() },
         wrap('job', a => `${a.id}${a.stop ? ' stop' : ''}`, a => readJob(a.id, a.stop), s => cap(s, 50, 50))),
-      ...(explorer ? [tool('explore', 'Ask a faster model to look through the project files (it can read and grep) and answer a question: where something is handled, how a part works, what to change. Only its answer comes back, so your own context stays small. Use it instead of several reads and greps; read yourself only the lines you then edit.',
-        { question: z.string() },
-        wrap('explore', a => a.question, async a => {
-          const r = await explore(a.question, cwd, explorer, explorerEffort, abort, skills)
-          paid(r)
-          if (r.error) throw r.error
-          return r.answer
-        }, s => (s.length > EXPLORE_MAX ? s.slice(0, EXPLORE_MAX) + '\n[answer cut]' : s)))] : []),
       ...(opsHelper && servers.length ? [tool('ops', `Give work outside the code to a helper (a faster model) with the user's connected services: read or search email, chat, issues, docs, a web page that needs the browser (a sign-in, clicks, or JavaScript to show its text); draft or send something. Name only the servers the task needs. It reads freely, and anything it would send, post or change goes to the user for approval first. Only its short answer comes back; its full output gets a handle (ops 1 this turn, output N later): open it if you need the details, or pass it in context so the next helper doesn't search again. Servers: ${servers.map(s => `${s.name} (${s.tools.slice(0, 4).join(', ')}${s.tools.length > 4 ? ', …' : ''})`).join('; ')}.`,
         {
           task: z.string().describe('a real brief: what to find or do, and what to report back'), servers: z.array(z.enum(servers.map(s => s.name) as [string, ...string[]])).min(1),
@@ -866,39 +770,32 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
           const answer = s.split(RAW)[0]
           return (answer.length > OPS_MAX ? answer.slice(0, OPS_MAX) + '\n[answer cut]' : answer) + (s.includes(RAW) ? `\n[full output: ops ${opsOut.indexOf(s) + 1}]` : '') // by content: parallel ops calls finish in any order
         }))] : []),
-      ...(explorer || (opsHelper && servers.length) ? [tool('delegate', `Hand a task to a helper model that works on it in the background while you and the user go on${explorer ? ': explore reads and greps the project' : ''}${opsHelper && servers.length ? `${explorer ? ', ' : ': '}ops works with the connected services (name the servers it needs)` : ''}. For side work that takes a while and that your next step doesn't wait on: research across the code, going through issues or a mailbox, drafting replies. Ryosanki gives you its answer when it's done, as a new message (open helper N for all of it). Helpers don't edit code. description: a few words the user sees in the background panel.`,
+      ...(opsHelper && servers.length ? [tool('delegate', `Hand a task for ops to a helper that works on it in the background while you and the user go on. For side work that takes a while and that your next step doesn't wait on: going through issues or a mailbox, drafting replies. Ryosanki gives you its answer when it's done, as a new message (open helper N for all of it). Helpers don't edit code. description: a few words the user sees in the background panel.`,
         {
-          helper: z.enum([...(explorer ? ['explore'] : []), ...(opsHelper && servers.length ? ['ops'] : [])] as [string, ...string[]]), task: z.string().describe('a real brief: what to find or do, and what to report back'), description: z.string(),
-          ...(servers.length ? { servers: z.array(z.enum(servers.map(s => s.name) as [string, ...string[]])).optional().describe('for ops: the servers it needs') } : {}),
+          task: z.string().describe('a real brief: what to find or do, and what to report back'), description: z.string(),
+          servers: z.array(z.enum(servers.map(s => s.name) as [string, ...string[]])).min(1).describe('the servers it needs'),
         },
-        wrap('delegate', a => `${a.helper}: ${a.description}`, a => {
-          const named = servers.filter(s => (a as { servers?: string[] }).servers?.includes(s.name))
-          if (a.helper === 'ops' && !named.length) throw new Error('name the servers the ops helper needs')
-          const who = a.helper === 'ops' ? `OPS · ${named.map(s => s.name.toUpperCase()).join(', ')}` : 'EXPLORE'
-          const helperModel = a.helper === 'ops' ? opsHelper!.model : explorer!
+        wrap('delegate', a => `ops: ${a.description}`, a => {
+          const named = servers.filter(s => a.servers.includes(s.name))
           return startTask({
-            who, title: a.description, brief: a.task, model: modelLabel(helperModel),
+            who: `OPS · ${named.map(s => s.name.toUpperCase()).join(', ')}`, title: a.description, brief: a.task, model: modelLabel(opsHelper.model),
             run: async ctl => {
               const stop = new AbortController()
               ctl.signal.addEventListener('abort', () => stop.abort())
               // Its requests and questions name it, so the user knows a background helper is asking.
               const as = (from = 'OPS') => `HELPER ${ctl.id} · ${from}`
               const bg = { ask: (n: string, d: string, al?: string, from?: string) => events.ask(n, d, al, as(from)), approve: events.approve, choose: (qs: Question[]) => events.choose(qs.map(q => ({ ...q, from: as(q.from) }))) }
-              const role = a.helper as 'ops' | 'explore'
-              const [steps, watch] = [stepTokens(role, helperModel), stepsOf(ctl)]
+              const [steps, watch] = [stepTokens('ops', opsHelper.model), stepsOf(ctl)]
               const seen = (m: SDKMessage) => (watch(m), steps.add(m))
               const settle = (models: ModelTokens[]) => void (atWork.delete(cutOff) && events.background(models.map(m => ({ ...m, background: true }))))
               const cutOff = () => settle(steps.models(true))
               atWork.add(cutOff)
               events.background()
-              const r = await (a.helper === 'ops'
-                ? ops(a.task, named, opsHelper!.model, opsHelper!.effort, cwd, stop, bg, skills, [], { watch: seen, timeout: BACKGROUND_OPS_TIMEOUT })
-                : explore(a.task, cwd, explorer!, explorerEffort, stop, skills, seen)).catch(e => (cutOff(), Promise.reject(e)))
+              const r = await ops(a.task, named, opsHelper.model, opsHelper.effort, cwd, stop, bg, skills, [], { watch: seen, timeout: BACKGROUND_OPS_TIMEOUT }).catch(e => (cutOff(), Promise.reject(e)))
               settle(r.models)
-              if ('error' in r && r.error) throw r.error
               const said = r.answer.trim() || 'helper failed: it ended without an answer' // never an empty message to the main model
               const answer = said + (r.raw.length ? RAW + r.raw.join('\n\n') : '')
-              return { answer, tokens: tokensIn(r.models), failed: /^(helper|worker) (failed|stopped)/.test(said) }
+              return { answer, tokens: tokensIn(r.models), failed: /^helper (failed|stopped)/.test(said) }
             },
           })
         }))] : []),
@@ -1014,13 +911,12 @@ export async function claudeTurn(prompt: string, cwd: string, events: Events, ab
         model,
         effort,
         thinking: { type: 'adaptive', display: 'summarized' }, // readable thinking summaries for the progress line
-        // frozen, so it stays cached; the changing parts go in the prompt. With an explorer, one line more: without it
-        // Opus never called explore in a 10-turn test (2026-12-13).
-        systemPrompt: [main.system, explorer && EXPLORE_HINT, servers.length && OPS_HINT].filter(Boolean).join('\n'),
+        // frozen, so it stays cached; the changing parts go in the prompt.
+        systemPrompt: [main.system, servers.length && OPS_HINT].filter(Boolean).join('\n'),
         cwd,
         tools: [], // no built-in tools
         mcpServers: { ryosanki: server },
-        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'explore', 'ops', 'skill', 'save_skill', 'add_provider', 'computer'].map(t => `mcp__ryosanki__${t}`),
+        allowedTools: ['read', 'grep', 'write', 'edit', 'bash', 'job', 'delegate', 'ask', 'recall', 'open', 'update_state', 'update_memory', 'ops', 'skill', 'save_skill', 'add_provider', 'computer'].map(t => `mcp__ryosanki__${t}`),
         strictMcpConfig: true,
         settingSources: [], // ~/.claude/settings.json can't change model, tools or hooks
         // Connectors: ~75k tokens of schemas per step otherwise. Auto memory: Claude Code's MEMORY.md for this

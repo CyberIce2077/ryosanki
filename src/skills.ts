@@ -1,9 +1,10 @@
 // Ryosanki skills: each agent's job description and rules, as SKILL.md files (Claude Code's format plus Ryosanki's fields).
-// Built-in ones ship in skills/ (the main model's, the ops helper's and the explorer's prompts); the user's in
+// Built-in ones ship in skills/ (the main model's and the ops helper's prompts); the user's in
 // ~/.ryosanki/skills/<name>/SKILL.md and <project>/.ryosanki/skills/<name>/SKILL.md replace a built-in of the same name, the
 // project's winning. Frontmatter:
 //   name, description
-//   agents: main, ops, explore     (who reads it; default main; 'senior', the old name, still means main)
+//   agents: main, ops              (who reads it; default main; 'senior', the old name, still means main; 'explore', a
+//                                   helper removed 2027-01-01, means nobody)
 //   always: true                   (its text is in every call of those agents; false: listed by description, loaded
 //                                   with the skill tool when it fits)
 //   denied-tools: a, b_*           (Ryosanki blocks these tools, whatever the model wants)
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { diff } from 'node:util'
 import { HOME, PROJECT_DIR } from './home.ts'
 
-export type Agent = 'main' | 'ops' | 'explore'
+export type Agent = 'main' | 'ops'
 export type Skill = { name: string; description: string; agents: Agent[]; always: boolean; denied: string[]; allowed: string[]; body: string; path: string }
 
 const BUILT_IN = fileURLToPath(new URL('../skills/', import.meta.url))
@@ -38,7 +39,9 @@ export function parseSkill(text: string, path: string): Skill | undefined {
   for (const k in meta) meta[k] = meta[k].replace(/^["']|["']$/g, '')
   if (!meta.name) return
   const list = (v = '') => v.replace(/^\[|\]$/g, '').split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
-  const agents = list(meta.agents).map(a => a.toLowerCase().replace(/^senior$/, 'main')).filter((a): a is Agent => a === 'main' || a === 'ops' || a === 'explore')
+  const named = list(meta.agents).map(a => a.toLowerCase().replace(/^senior$/, 'main'))
+  if (named.length && named.every(a => a === 'explore')) return // not the main model's by default
+  const agents = named.filter((a): a is Agent => a === 'main' || a === 'ops')
   return {
     name: meta.name, description: meta.description ?? '', agents: agents.length ? agents : ['main'], always: meta.always === 'true',
     denied: list(meta['denied-tools']), allowed: list(meta['allowed-tools']), body: m[2].trim(), path,
@@ -55,7 +58,7 @@ const readDir = (dir: string) =>
     : []
 
 // The agents' job descriptions: always on (/skills shows them locked); a skill of the user's with the name replaces one.
-export const LOCKED = ['main', 'ops', 'explore']
+export const LOCKED = ['main', 'ops']
 const USER = join(HOME, 'skills')
 export const sourceOf = (s: Skill) => (s.path.startsWith(BUILT_IN) ? 'BUILT-IN' : s.path.startsWith(USER) ? 'USER' : 'PROJECT')
 

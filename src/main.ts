@@ -173,7 +173,7 @@ const decided = (before = '') => {
   refresh()
   ui.write(`${orangeDim('決定')} ${rolesLine()}  ${dim(rolesLine() === before ? 'kept' : 'saved for new sessions too')}\n\n`)
 }
-// Each role's model (and effort), as KEY:VALUE pairs: MAIN:OPUS/HIGH  EXPLORE:HAIKU/LOW …
+// Each role's model (and effort), as KEY:VALUE pairs: MAIN:OPUS/HIGH  OPS:HAIKU/LOW
 const rolesLine = () => telemetry(roles.map(r => [ROLES[r].label, `${modelOf(r).toUpperCase()}${effortOf(r, modelOf(r)) ? `/${effortOf(r, modelOf(r))!.toUpperCase()}` : ''}`] as [string, string]))
 // /model: the picker (design B, 2026-12-13); /model <name> [effort]: the main model directly (also when piped).
 async function setModel(arg: string) {
@@ -208,7 +208,7 @@ async function setModel(arg: string) {
   decided()
 }
 // /skills (design A, 2026-12-14): every skill the agents can use, Space turns one on or off (saved in settings
-// `skills.off` for every session); the job descriptions (main, ops, explore) are locked on. Tokens: what a skill adds
+// `skills.off` for every session); the job descriptions (main, ops) are locked on. Tokens: what a skill adds
 // to each call of its agent (always: its text; on demand: its line in the listing).
 const skillsOff = () => JSON.parse(store.getSetting('skills.off') ?? '[]') as string[]
 // 常時 always approve (2026-12-14): what the user allowed for this project, kept in settings `approved.<folder>`.
@@ -717,7 +717,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
     },
     abort,
     images,
-    { model: modelInfo(model).id, effort, explorer: modelInfo(modelOf('explore')).id, explorerEffort: effortOf('explore', modelOf('explore')), ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, moveSlow: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
+    { model: modelInfo(model).id, effort, ops: { servers: await opsServers(), model: modelInfo(modelOf('ops')).id, effort: effortOf('ops', modelOf('ops'))! }, addProviders: process.stdin.isTTY, moveSlow: process.stdin.isTTY, bypass: !!bypassMode(), skillsOff: skillsOff(), approved: () => (skillsOff().includes(APPROVED) ? [] : approvals()), saveSkills: !!(process.stdin.isTTY && process.stdout.isTTY) && setting('skills.write'), loopCheck: setting('loop.check'), ...(computerOn() && process.platform === 'darwin' && { computer: computerAccess }) },
   )
   abort = undefined
   process.off('exit', onExit)

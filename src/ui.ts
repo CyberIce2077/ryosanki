@@ -13,7 +13,7 @@ import { promisify, stripVTControlCharacters, styleText } from 'node:util'
 import type { Activity } from './claude.ts'
 import { turnTokens, type Answer, type Decision, type Image, type Question, type Turn } from './context.ts'
 
-// A row of the /model picker: a role (MAIN, EXPLORE…) and the models it can use (label, already styled detail, the
+// A row of the /model picker: a role (MAIN, OPS) and the models it can use (label, already styled detail, the
 // effort's index or undefined when the role has no effort); at: the one in use. A row with one option is fixed
 // (shown, skipped by ↑↓). Picked: each row's model and every option's effort (each model keeps its own).
 export type Option = { label: string; detail: string; level?: number }

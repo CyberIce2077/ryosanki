@@ -38,7 +38,8 @@ test('forAgent: role first, project replaces built-in by name, denied beats allo
   assert.ok(ops.allowed('outlook_create_draft'))
   assert.ok(!ops.allowed('outlook_send_mail') && ops.denied('outlook_send_mail'))
   assert.equal(forAgent(skills, 'main').system, 'You are my main model.')
-  assert.equal(forAgent(skills, 'explore').system, '')
+  skill(project, 'old', '---\nname: old\nagents: explore\nalways: true\n---\nFor the helper that is gone.')
+  assert.ok(!loadSkills('', [], [builtIn, project]).some(s => s.name === 'old')) // it doesn't fall to the main model
 })
 
 test('bash rules: allow never covers chained commands, deny checks every part', () => {
@@ -94,7 +95,7 @@ test('draftSkill: a new skill is a name, a description and a body, never a rule,
   const dirs = [join(root, 'b'), join(root, 'u'), join(root, 'p')]
   skill(dirs[0], 'ops-choices', '---\nname: ops-choices\n---\nx')
   const draft = (a: object, seen = new Set<string>(), off: string[] = []) => draftSkill('', { name: 'release-notes', description: 'Use when writing release notes', body: '1. Run make notes', ...a }, seen, off, dirs)
-  for (const name of ['main', 'ops', 'explore', 'approved', 'ops-choices', '../x', 'a/b', '.', 'A', '', 'x'.repeat(41)]) assert.throws(() => draft({ name }), Error, name)
+  for (const name of ['main', 'ops', 'approved', 'ops-choices', '../x', 'a/b', '.', 'A', '', 'x'.repeat(41)]) assert.throws(() => draft({ name }), Error, name)
   assert.throws(() => draft({ description: '"quoted"' }), /plain text/)
   assert.throws(() => draft({ description: '>' }), /plain text/)
   assert.throws(() => draft({ body: ' ' }), /body/)
