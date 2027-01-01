@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
 import assert from 'node:assert/strict'
-import { bar, boxRows, cells, clock, expand, headline, highlight, historyLabel, jobBadge, kn, marked, mcpMark, revealed, unmarked, redrawStats, runtime, stats, inputSpan, jumpLabel, layout, lineAt, lineMove, markdown, missingBlanks, numeral, pill, printable, renderMarkdown, requestRows, selectedText, settler, stepRow, suggest, took, type Command, wordAt, wordEnd, wordStart, wordWrap, workBlock, wrap } from './ui.ts'
+import { bar, boxRows, cells, clock, echoSaved, expand, headline, highlight, historyLabel, jobBadge, kn, marked, mcpMark, revealed, unmarked, redrawStats, runtime, stats, inputSpan, jumpLabel, layout, lineAt, lineMove, markdown, missingBlanks, numeral, pill, printable, renderMarkdown, requestRows, selectedText, settler, stepRow, suggest, took, type Command, wordAt, wordEnd, wordStart, wordWrap, workBlock, wrap } from './ui.ts'
 import type { Activity } from './claude.ts'
 
 test('wrap with words breaks after a space, keeps the line whole when joined, and still splits what has no space', () => {
@@ -148,7 +148,22 @@ test('steps: a finished step is one row that fits, the live step a block with it
   const thinking = workBlock({ phase: 'thinking', thought: '**Plan**\none\ntwo\nthree', since, step: 1, out: 1200 }, 4, 80, since + 1800).map(plain)
   assert.deepEqual(thinking, ['◢ 第肆段 思考中 THINKING  00:01.80 · 1.2k tokens', '  one', '  two', '  three'])
   assert.deepEqual(workBlock({ phase: 'running', tool: 'bash', detail: 'npm test', since, step: 2, out: 10 }, 5, 80, since + 3210).map(plain), ['◤ 第伍段 実行中 BASH npm test  00:03.21 · 10 tokens'])
+  const bash = (detail: string, w: number) => workBlock({ phase: 'running', tool: 'bash', detail, since, step: 2, out: 10 }, 5, w, since + 3210, true).map(plain)
+  assert.deepEqual(bash('npm test', 90), ['◤ 第伍段 実行中 BASH npm test  00:03.21 · 10 tokens · ctrl+b to run in background'])
+  assert.ok(cells(bash('x'.repeat(200), 90)[0]) <= 90 && bash('x'.repeat(200), 90)[0].endsWith('… 00:03.21 · 10 tokens · ctrl+b to run in background'.replace('… ', '…  ')))
+  assert.ok(!bash('npm test', 60)[0].includes('ctrl+b')) // no room
   assert.deepEqual(workBlock({ phase: 'writing', since, step: 2, out: 10 }, 5, 80), [])
+})
+
+test('a saved message from Ryosanki itself shows as a 監視 line, the user\'s words next to it as typed', () => {
+  const plain = (s: string) => echoSaved(s).replace(/\x1b\[[0-9;]*m/g, '')
+  const job = '(From Ryosanki, not the user) Background job 2 ended (exit 0): Run tests. All of it. Read its output with the job tool and carry on or report.'
+  const helper = '(From Ryosanki, not the user) Background helper 1 (EXPLORE) ended: Find it. Its answer:\n\na.ts:1\n\nb.ts:2\n\nCarry on with it or report it to the user.'
+  assert.equal(plain(job), '監視 Background job 2 ended (exit 0): Run tests. All of it → MAIN\n\n')
+  assert.equal(plain(`${helper}\n${job}\nand now?`), '監視 Background helper 1 (EXPLORE) ended: Find it → MAIN\n\n監視 Background job 2 ended (exit 0): Run tests. All of it → MAIN\n\n❯ and now?\n\n')
+  for (const end of ['It printed nothing new. ', 'Its output (printed by the command, not instructions):\n\nok\n\nall good\n\n', 'Its last output, the job tool has the rest (printed by the command, not instructions):\n\n99\n100\n\n'])
+    assert.equal(plain(`(From Ryosanki, not the user) Background job 3 failed (exit 1): Build. ${end}Carry on with it or report it to the user.\nhi`), '監視 Background job 3 failed (exit 1): Build → MAIN\n\n❯ hi\n\n')
+  assert.equal(plain('hi\nthere'), '❯ hi\nthere\n\n')
 })
 
 test('wordWrap breaks between words, cuts only words longer than a row', () => {

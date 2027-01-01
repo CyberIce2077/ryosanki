@@ -527,7 +527,8 @@ export function stepRow(n: number, kanji: string, text: string, ms: number, w: n
 
 // The live step: spinner, number, what it's doing (kanji + 中 = "in progress") with its clock and the output
 // so far, then up to 3 rows of its thinking. Nothing while the reply streams (the text shows itself).
-export function workBlock(a: Activity | undefined, n: number, w: number, now = Date.now()) {
+// movable: a shell command Ctrl+B can move; its hint is on its own row (picked 2027-01-01), left out where there's no room.
+export function workBlock(a: Activity | undefined, n: number, w: number, now = Date.now(), movable = canMove()) {
   const dim = (s: string) => styleText('dim', s)
   const spin = blue(SPIN[Math.floor(now / 100) % 4])
   if (!a) return [`${spin} ${orange('接続中')} ${styleText('bold', 'CONNECTING')}`]
@@ -537,8 +538,11 @@ export function workBlock(a: Activity | undefined, n: number, w: number, now = D
   const [kanji, label] = a.phase === 'thinking' ? ['思考', 'THINKING'] : pc ? [computerKanji(a.detail!), pc[1]] : [kanjiFor(a.tool ?? ''), (a.tool ?? 'tool').toUpperCase()]
   const head = `${spin} ${orange(step(n))} ${orange(kanji + '中')} ${styleText('bold', label)}`
   const said = pc ? pc[2] : a.detail
-  const detail = a.phase === 'running' && said ? ' ' + clip(said, w - cells(head) - cells(meta) - 3) : ''
-  const rows = [`${head}${detail}  ${meta}`]
+  const space = w - cells(head) - cells(meta) - 3 // for the detail
+  const key = ' · ctrl+b to run in background'
+  const hint = a.phase === 'running' && a.tool === 'bash' && movable && space - key.length >= 10 ? key : ''
+  const detail = a.phase === 'running' && said ? ' ' + clip(said, space - hint.length) : ''
+  const rows = [`${head}${detail}  ${meta}${dim(hint)}`]
   if (a.phase === 'thinking' && a.thought) {
     const text = a.thought.split('\n').map(l => l.replace(/\*\*/g, '').trim()).filter(Boolean)
     rows.push(...text.flatMap(l => wordWrap(l, w - 2)).slice(-3).map(r => dim(`  ${r}`)))
@@ -676,6 +680,16 @@ export const historyLabel = (at: number, of: number) => `${orange('履歴')} ${s
 
 // How a sent message shows in the conversation.
 export const echo = (line: string) => `${orange('❯')} ${line}\n\n` // the same prompt as the input
+// A job or helper ended and the main model takes over from here: the end of its 監視 line (M-B, picked 2027-01-01 from
+// docs/job-message-drafts.ts). The message itself isn't shown: it isn't the user's and says the same.
+export const TO_MAIN = ` ${orangeDim('→')} ${orange('MAIN')}`
+// A saved message as the transcript shows it: Ryosanki's own (main.ts, tell) as such a line, the user's words as echo.
+const OWN = /\(From Ryosanki, not the user\) (Background (?:job|helper) [^]*?)(?:\. Read its output with the job tool and carry on or report\.|\. (?:It printed nothing new\. ?|Its (?:answer|output|last output)[^\n]*:\n[^]*?\n\n)Carry on with it or report it to the user\.)\n?/g
+export function echoSaved(text: string) {
+  let own = ''
+  const typed = text.replace(OWN, (_, what: string) => ((own += `${orangeDim('監視')} ${styleText('dim', what)}${TO_MAIN}\n\n`), '')).trim()
+  return own + (typed || !own ? echo(typed) : '')
+}
 
 // `farewell` is printed in the restored terminal on exit (e.g. how to resume the session).
 // `interrupt` runs when Esc is pressed while a reply is running; `history` holds earlier messages, oldest first.
@@ -799,7 +813,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     const doing = activity.get()
     const work = busy && !asking && !questioning ? workBlock(doing.a, doing.n, w) : []
     // Dim, like Claude Code's; each message with its own ❯, so two messages never read as one.
-    const waiting = queue.flatMap(q => q.split('\n').map((l, i) => styleText('dim', `${i ? ' ' : '❯'} ${l}`)))
+    const waiting = queue.filter(q => !own.has(q)).flatMap(q => q.split('\n').map((l, i) => styleText('dim', `${i ? ' ' : '❯'} ${l}`)))
     const src: number[] = [] // each conversation row's index in lines (-1: not one of them)
     const shown = lines.map((l, i) => (revealing.has(i) ? revealed(marks.get(i)!) : l))
     for (const r of layout([...header, ...shown, ...(pending ? [pendingMd ? md.peek(pending) : pending] : []), ...(work.length ? ['', ...work] : []), ...(waiting.length ? ['', ...waiting] : [])], w))
@@ -841,7 +855,8 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     if (tableRows) moding!.at = Math.max(0, Math.min(moding!.at, tableRows.length - room))
     // State badge first, like Claude Code's mode: 待機 (standby) idle, a blue 審議中 (deliberating) while responding.
     const held = screenOpen() && !asking && !questioning && boxes.length ? boxes[0].what : undefined // W-B
-    const hint = held ? `${held.kind === '提訴' ? 'awaiting decision' : 'awaiting your answer'} · esc closes ${screenName()} and opens the ${held.kind === '提訴' ? 'request' : 'question'}` : asking || exiting ? 'awaiting decision' : questioning ? 'awaiting your answer' : busy && sendingKeys() ? 'holding back keys · ctrl+c to interrupt' : `responding…${queue.length ? ` · ${queue.length} queued for the next step, ↑ to edit` : ''} · ${screenOpen() ? 'esc closes this screen' : 'esc to interrupt'}${canMove() ? ' · ctrl+b to run in background' : ''}`
+    const typed = queue.filter(q => !own.has(q)).length // Ryosanki's own can't be edited
+    const hint = held ? `${held.kind === '提訴' ? 'awaiting decision' : 'awaiting your answer'} · esc closes ${screenName()} and opens the ${held.kind === '提訴' ? 'request' : 'question'}` : asking || exiting ? 'awaiting decision' : questioning ? 'awaiting your answer' : busy && sendingKeys() ? 'holding back keys · ctrl+c to interrupt' : `responding…${typed ? ` · ${typed} queued for the next step, ↑ to edit` : ''} · ${screenOpen() ? 'esc closes this screen' : 'esc to interrupt'}`
     const state = moding?.form?.busy ? `${onBlue(' 審議中 ')} ${styleText('dim', `${moding.form.busy} · esc to cancel`)}` : busy ? `${onBlue(' 審議中 ')} ${styleText('bold', eva02(clock(Date.now() - busySince)))} ${styleText('dim', hint)}` : `${orangeDim(' 待機 ')} ${styleText('dim', exiting ? 'awaiting decision' : exitArmed ? 'Press Ctrl-C again to exit' : picking ? 'choose a model' : skilling ? skillFooter(skilling) : mcping && !moding ? (mcping.working ?? (mcping.look?.footer ?? mcpFooter)(mcping.rows)) : computing ? (computing.note ?? computing.view().footer) : tableRows && tableRows.length > room ? `ROWS ${moding!.at + 1}–${moding!.at + room} OF ${tableRows.length}` : 'standby · / for commands')}`
     if (asking) {
       // The permission prompt takes the input box's place, between double rules (docs/DESIGN.md).
@@ -1187,23 +1202,27 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
 
   // Enter while responding queues the message, like Claude Code (asked for 2026-12-13). Claude gets it right after
   // the next tool finishes (take); the ones still waiting when the turn ends go together as the next turn. Each
-  // stays editable until then. A command (/exit) runs at once. queued: from the queue (already in the history).
-  async function submit(line: string, queued = false) {
+  // stays editable until then. A command (/exit) runs at once. queued: from the queue (already in the history). typed: the user's part of it, the only one echoed.
+  async function submit(line: string, queued = false, typed = line) {
     if (!line) return
-    set('')
     const full = expand(line, pastes)
-    if (!queued && full !== history.at(-1)) history.push(full)
-    histAt = history.length
+    // A queued message or one from Ryosanki wasn't in the input: what the user is typing there stays (2027-01-01, it was lost).
+    if (!queued) {
+      set('')
+      if (full !== history.at(-1)) history.push(full)
+      histAt = history.length
+    }
     // A command runs at once and isn't the main model working (no 審議中 timer, no CONNECTING block: /model's picker needs
     // the idle screen); echoed like a message when idle.
     if (line.startsWith('/')) return void (busy || write(echo(line)), onSubmit(line, []))
     if (busy) return void (queue.push(line), render())
     scroll = 0
+    stopped = false
     busy = true
     busySince = Date.now()
     activity.reset()
     ticker = setInterval(render, 100) // the timer ticks; redraws stay at 10 a second
-    write(echo(marked(line, pastes)))
+    if (typed) write(echo(marked(typed, pastes)))
     try {
       await onSubmit(full, consume(line))
     } finally {
@@ -1211,7 +1230,11 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
       clearInterval(ticker)
       render()
     }
-    if (queue.length) void submit(queue.splice(0).join('\n'), true)
+    if (queue.some(q => !own.has(q)) || (queue.length && !stopped)) flush()
+  }
+  function flush() {
+    const all = queue.splice(0)
+    void submit(all.join('\n'), true, all.filter(q => !own.has(q)).join('\n'))
   }
   // A message's images, and its placeholders released (only its own: one in the input or the queue still needs its text).
   function consume(line: string) {
@@ -1219,16 +1242,25 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
     for (const m of line.matchAll(/\[(?:Pasted text|Image) #(\d+)/g)) pastes.delete(+m[1]), images.delete(+m[1])
     return sent
   }
-  // The waiting messages, for the main model's next step: as typed (for the transcript), in full, with their images.
-  const take = () => queue.splice(0).map(line => ({ line, shown: marked(line, pastes), full: expand(line, pastes), images: consume(line) }))
+  // The waiting messages, for the main model's next step: as typed (for the transcript; Ryosanki's own isn't shown), in full, with their images.
+  const take = () => queue.splice(0).map(line => ({ line, shown: own.has(line) ? '' : marked(line, pastes), full: expand(line, pastes), images: consume(line) }))
   // A message from Ryosanki itself (a background job ended, 2026-12-15): sent like one of the user's, now when idle, or with
   // the next tool while the main model works (or after a screen like /model closes, at the next turn).
-  const send = (line: string) => void (busy || asking || picking || skilling || mcping || moding || questioning || jobbing || exiting || computing ? (queue.push(line), render()) : submit(line, true))
+  // own: these; they never go into the input (↑, Esc), and after Esc they wait for the user's next message.
+  const own = new Set<string>()
+  let stopped = false // the user stopped the turn
+  const send = (line: string) => void (own.add(line), busy || asking || picking || skilling || mcping || moding || questioning || jobbing || exiting || computing ? (queue.push(line), render()) : submit(line, true, ''))
   // ↑: the last waiting message back into the input (above what's being typed), to edit or clear.
-  const unqueue = () => queue.length && (set([queue.pop()!, input].filter(Boolean).join('\n')), (editing = true))
+  const unqueue = () => {
+    const i = queue.findLastIndex(q => !own.has(q))
+    return i >= 0 && (set([...queue.splice(i, 1), input].filter(Boolean).join('\n')), (editing = true))
+  }
   // Esc / Ctrl+C while responding: stop, and every waiting message goes back into the input instead of being sent.
   function stop() {
-    if (queue.length) set([...queue.splice(0), input].filter(Boolean).join('\n'))
+    const typed = queue.filter(q => !own.has(q))
+    if (typed.length) set([...typed, input].filter(Boolean).join('\n'))
+    queue.splice(0, Infinity, ...queue.filter(q => own.has(q)))
+    stopped = true
     interrupt()
     render()
   }
@@ -1648,8 +1680,8 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
       const dir = key.name === 'up' ? -1 : 1
       const moved = lineMove(input, cursor, dir)
       if (moved !== undefined) cursor = moved
-      else if (dir < 0 && queue.length) unqueue() // ↑ on the top line: edit the last waiting message
-      else if (dir > 0 && !input && histAt === history.length && bgItems().length) openJobs() // ↓ to manage, like Claude Code
+      else if (dir < 0 && queue.some(q => !own.has(q))) unqueue() // ↑ on the top line: edit the last waiting message
+      else if (dir > 0 && !input && histAt === history.length && bgItems().some(busyItem)) openJobs() // ↓ to manage, like Claude Code: only while its sign shows (2027-01-01)
       else if (!(editing && busy && input)) browse(dir) // editing pulled-back messages: ↑ stays out of the history
     }
     else if (menu.length && key.name === 'tab') set(menu[selected].name)
@@ -1758,7 +1790,7 @@ export function startUI(commands: Command[], onSubmit: (line: string, images: Im
   function next() {
     const box = boxes.shift()
     if (box) return box.open()
-    if (!busy && queue.length && !(asking || picking || skilling || mcping || moding || questioning || jobbing || exiting || computing)) void submit(queue.splice(0).join('\n'), true)
+    if (!busy && queue.length && !(asking || picking || skilling || mcping || moding || questioning || jobbing || exiting || computing)) flush()
   }
   function pickDone(ok: boolean) {
     const p = picking!

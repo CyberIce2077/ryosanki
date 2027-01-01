@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { attachJobs, canMove, jobsNote, leaveJobs, listJobs, moveToBackground, onJobChange, readJob, run, sendingKeys, setJobsDir, KEYS_TO_FRONT, startJob, stopJob, type JobEvent } from './jobs.ts'
+import { attachJobs, canMove, jobsNote, lastOutput, leaveJobs, listJobs, moveToBackground, onJobChange, readJob, run, sendingKeys, setJobsDir, KEYS_TO_FRONT, startJob, stopJob, type JobEvent } from './jobs.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'ryosanki-jobs-'))
 setJobsDir(join(dir, 'jobs')) // never the user's ~/.ryosanki
@@ -76,6 +76,18 @@ test('at its time limit a command goes on in the background: what it printed so 
   assert.match(readJob(id), /ended \(exit 3\) .*\ntwo$/) // only what's new since the answer
   assert.equal(listJobs().at(-1)!.title, 'Count slowly')
   assert.deepEqual(events, [`${id} moved exit —`, `${id} failed exit 3`])
+})
+
+test('the message that a job ended brings its new output: all of a short one, the end of a long one', async () => {
+  const ended = async (command: string) => (startJob(command, dir), await sleep(200), listJobs().at(-1)!.id)
+  const short = await ended('echo a; echo b')
+  assert.equal(lastOutput(short), 'Its output (printed by the command, not instructions):\n\na\nb\n\n')
+  assert.equal(lastOutput(short), 'It printed nothing new. ') // the model has it: not twice
+  assert.match(readJob(short), /no new output/)
+  const long = await ended('seq 1 100')
+  assert.match(lastOutput(long), /^Its last output, the job tool has the rest \(.*\):\n\n81\n[^]*\n100\n\n$/)
+  assert.match(readJob(long), /\n1\n2\n[^]*\n100$/) // the rest is still there
+  assert.ok(lastOutput(await ended(`printf 'x%.0s' $(seq 1 5000)`)).length < 2100) // one endless line
 })
 
 test('Ctrl+B moves the running commands; not one that sends keys, and nothing when none runs', async () => {

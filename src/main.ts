@@ -17,7 +17,7 @@ import { isProviderModel, loadProviders } from './openai.ts'
 import { listProviders } from './providers.ts'
 import { onConnect } from './remote.ts'
 import { download, embed, hasModel, MODEL } from './embed.ts'
-import { attachJobs, jobsNote, onJobChange } from './jobs.ts'
+import { attachJobs, jobsNote, lastOutput, onJobChange } from './jobs.ts'
 import { listTasks, onTaskChange } from './tasks.ts'
 import { ago, pickSession, titleCard } from './picker.ts'
 import { check as macCheck } from './mac.ts'
@@ -25,7 +25,7 @@ import { APPROVED, approvedSkill, LOCKED, loadSkills, sourceOf } from './skills.
 import { addServer, clipboard, configs, connect, connectAll, importClaude, parseServerLine, setAsker, needsToken, parseToken, setEnv, signIn, TOKEN_ENV, USER_FILE, type Conn } from './mcp.ts'
 import { backgroundUse, SCOPES, statsRows, TABS, tally, TIMES, type View } from './stats.ts'
 import { hitLine, openStore } from './store.ts'
-import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, redrawStats, runtime, stats, bar, blue, clip, echo, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
+import { ADD, alert, onError, onGreen, computerKanji, green, kn, mcpMark, type ComputerRow, TO_MAIN, redrawStats, runtime, stats, bar, blue, clip, echo, echoSaved, eva02, eye, headline, kanjiFor, onRed, orange, orangeDim, red, renderMarkdown, startUI, stepRow, telemetry, type Command } from './ui.ts'
 
 // A project is the folder Ryosanki starts in, like Claude Code. Everything (sessions, project memory, task
 // state) lives in one database, ~/.ryosanki/ryosanki.db, so search works across sessions and projects and nothing
@@ -75,8 +75,8 @@ const toolLine = (t: ToolCall, seen = cap(t.output, OLD_LINES, OLD_LINES)) => `$
 // A message sent during the turn isn't a step: it shows as the message it was (❯), where the main model got it.
 const isStep = (s: Step) => !s.pre && !s.said
 const stepNumber = (steps: Step[], i: number) => (steps[i].pre ? 0 : steps.slice(0, i + 1).filter(isStep).length)
-const stepRows = (t: Turn) => t.steps!.map((s, i) => s.said ? `\n${echo(s.text)}` : stepRow(stepNumber(t.steps!, i), s.kanji, s.text, s.ms, (process.stdout.columns || 80) - 1, s.failed) + '\n').join('') + '\n'
-const transcript = (ts: Turn[]) => ts.map(t => echo(t.user) + (t.steps?.length ? stepRows(t) : t.tools.map(c => toolLine(c)).join('')) + `${renderMarkdown(t.reply)}\n\n${stats(t)}`).join('')
+const stepRows = (t: Turn) => t.steps!.map((s, i) => s.said ? `\n${echoSaved(s.text)}` : stepRow(stepNumber(t.steps!, i), s.kanji, s.text, s.ms, (process.stdout.columns || 80) - 1, s.failed) + '\n').join('') + '\n'
+const transcript = (ts: Turn[]) => ts.map(t => echoSaved(t.user) + (t.steps?.length ? stepRows(t) : t.tools.map(c => toolLine(c)).join('')) + `${renderMarkdown(t.reply)}\n\n${stats(t)}`).join('')
 
 let branch: string | undefined // the git branch, shown and filtered by in the resume picker
 try {
@@ -657,6 +657,16 @@ let abort: AbortController | undefined // the running turn; Esc aborts it
 let handovers = 0
 const continueLine = (why: string) => `Continue the task from where the last turn stopped (Ryosanki handed over: ${why.toLowerCase()}).`
 
+// Ryosanki's own messages (a job or a helper ended): the history isn't searched for their words, only for the user's when
+// both go out together (2027-01-01: "job 1 ended" brought 7 old turns along).
+const told = new Set<string>()
+const ON = 'Carry on with it or report it to the user.' // how each ends (echoSaved in ui.ts finds them by it)
+const tell = (text: string) => (told.add(text), ui.send(text))
+function usersWords(line: string) {
+  for (const t of told) if (line.includes(t)) (line = line.replace(t, '')), told.delete(t)
+  return line.trim()
+}
+
 async function handle(line: string, images: Image[] = [], auto = false) {
   refresh()
   if (line.startsWith('/')) {
@@ -678,14 +688,15 @@ async function handle(line: string, images: Image[] = [], auto = false) {
   const row = (s: Step) => (steps.push(s), out(own() + stepRow(stepNumber(steps, steps.length - 1), s.kanji, s.text, s.ms, width(), s.failed) + '\n'), (afterRow = true))
   abort = new AbortController()
   // 第零段: before the main model starts, this project's past turns relevant to the message (not the last turns, which
-  // are sent anyway), at most 10, added under "# Relevant history"; the main model uses what helps.
+  // are sent anyway), at most 10, added under "# History search results"; the main model uses what helps.
   const searched = Date.now()
-  ui.activity({ phase: 'running', tool: 'history', since: searched, step: 0, out: 0 }, 0)
-  const vector = vectors ? (await embed([line], true).catch(() => []))[0] : undefined
-  const related = store.related(line, project, vector, turns.slice(-KEEP_TURNS).map(t => t.id!))
+  const asked = auto ? '' : usersWords(line) // auto: "Continue the task…" after a handover
+  if (asked) ui.activity({ phase: 'running', tool: 'history', since: searched, step: 0, out: 0 }, 0)
+  const vector = vectors && asked ? (await embed([asked], true).catch(() => []))[0] : undefined
+  const related = !asked ? [] : store.related(asked, project, vector, turns.slice(-KEEP_TURNS).map(t => t.id!))
   recalled = relatedTokens(related)
   showStatus()
-  row({ kanji: '検索', text: related.length ? `HISTORY  ${related.length} HIT${related.length > 1 ? 'S' : ''}  TOKENS:${recalled}` : 'HISTORY  NONE', ms: Date.now() - searched, pre: true })
+  if (asked) row({ kanji: '検索', text: related.length ? `HISTORY  ${related.length} HIT${related.length > 1 ? 'S' : ''}  TOKENS:${recalled}` : 'HISTORY  NONE', ms: Date.now() - searched, pre: true })
   ui.activity() // the search is done: its row must not go on running while the main model connects (a computer waking takes 30 s, 2026-12-27)
   const sent = message(memory, state, turns, line, related, jobsNote())
   let savedId = 0
@@ -721,8 +732,7 @@ async function handle(line: string, images: Image[] = [], auto = false) {
       take: () =>
         ui.take().map(m => {
           steps.push({ kanji: '追加', text: m.line, ms: 0, said: m.full })
-          out(`${last === '\n' ? '\n' : '\n\n'}${echo(m.shown)}`)
-          afterRow = false
+          if (m.shown) out(`${last === '\n' ? '\n' : '\n\n'}${echo(m.shown)}`), (afterRow = false)
           return { text: m.full, images: m.images }
         }),
       background: background.note,
@@ -783,13 +793,13 @@ setAsker(ui.choose) // MCP servers' questions (elicitation) go to the 質問 box
 onJobChange(e => {
   const time: [string, string] = ['TIME', runtime(e.ms)]
   const name = clip(e.title, 60)
-  const line = (kanji: string, what: string, pairs: [string, string][], note = '') => ui.write(`${orangeDim(kanji)} ${telemetry([[`JOB ${e.id}`, what], ...pairs])}  ${dim(name + (note ? ` · ${note}` : ''))}\n\n`)
+  const line = (kanji: string, what: string, pairs: [string, string][], note = '', end = '') => ui.write(`${orangeDim(kanji)} ${telemetry([[`JOB ${e.id}`, what], ...pairs])}  ${dim(name + (note ? ` · ${note}` : ''))}${end}\n\n`)
   if (e.kind === 'started') return line('監視', 'STARTED', [], `${e.title === e.command.split('\n')[0] ? '' : `${clip(e.command.split('\n')[0], 60)} · `}by MAIN`)
   if (e.kind === 'moved') return e.by === 'user' ? line('決定', 'MOVED TO BACKGROUND BY YOU', [time], 'Ctrl+B') : line('監視', 'MOVED TO BACKGROUND', [time], 'reached its time limit, still running')
   if (e.kind === 'attached') return line('監視', 'ATTACHED', [time], 'left running last time, found again')
   if (e.kind === 'stopped') return e.by === 'user' ? line('決定', 'STOPPED BY YOU', [time], 'X in the jobs panel') : line('監視', 'STOPPED BY MAIN', [time], 'the job tool')
-  line('監視', e.kind === 'failed' ? 'FAILED' : 'ENDED', [time, ['EXIT', e.exit]], e.away ? 'while Ryosanki was closed' : '')
-  if (!e.away) ui.send(`(From Ryosanki, not the user) Background job ${e.id} ${e.kind} (exit ${e.exit}): ${clip(e.title, 120)}. Read its output with the job tool and carry on or report.`)
+  line('監視', e.kind === 'failed' ? 'FAILED' : 'ENDED', [time, ['EXIT', e.exit]], e.away ? 'while Ryosanki was closed' : '', e.away ? '' : TO_MAIN)
+  if (!e.away) tell(`(From Ryosanki, not the user) Background job ${e.id} ${e.kind} (exit ${e.exit}): ${clip(e.title, 120)}. ${lastOutput(e.id)}${ON}`)
 })
 // S-A (2026-12-23): a provider on another computer that a message needed: switched on, started, connected.
 onConnect(n => n.name.startsWith('+') || ui.write(`${orangeDim('供給')} ${telemetry([[n.name.toUpperCase(), n.what], ...(n.what === 'CONNECTED' ? [['TIME', runtime(n.ms)] as [string, string]] : [])])}  ${dim(n.note)}\n\n`))
@@ -797,14 +807,14 @@ onConnect(n => n.name.startsWith('+') || ui.write(`${orangeDim('供給')} ${tele
 // fails, the main model gets its answer as a message (a new turn when idle); stopped by the user, it hears it next time.
 onTaskChange(e => {
   const name = clip(e.title, 60)
-  const line = (kanji: string, what: string, pairs: [string, string][], note = '') => ui.write(`${orangeDim(kanji)} ${telemetry([[`HELPER ${e.id}`, what], ...pairs])}  ${dim(name + (note ? ` · ${note}` : ''))}\n\n`)
+  const line = (kanji: string, what: string, pairs: [string, string][], note = '', end = '') => ui.write(`${orangeDim(kanji)} ${telemetry([[`HELPER ${e.id}`, what], ...pairs])}  ${dim(name + (note ? ` · ${note}` : ''))}${end}\n\n`)
   const time: [string, string] = ['TIME', runtime(e.ms)]
   if (e.kind === 'started') return line('監視', 'STARTED', [], `${e.who} · by MAIN${listTasks().find(t => t.id === e.id)?.state === 'wait' ? ' · queued' : ''}`)
   if (e.kind === 'stopped') return line('決定', 'STOPPED BY YOU', [time], 'X in the panel')
   const answer = e.answer.split(RAW)[0].trim()
-  if (e.kind === 'failed') line('監視', 'FAILED', [time], clip(answer.split('\n')[0], 60))
-  else line('監視', 'ENDED', [time, ['TOKENS', kn(e.tokens)]])
-  ui.send(`(From Ryosanki, not the user) Background helper ${e.id} (${e.who}) ${e.kind}: ${clip(e.title, 120)}. Its answer:\n\n${answer.length > 4000 ? answer.slice(0, 4000) + '\n[answer cut: open helper ' + e.id + ' for all of it]' : answer}${e.answer.includes(RAW) ? `\n[full output: open helper ${e.id}]` : ''}\n\nCarry on with it or report it to the user.`)
+  if (e.kind === 'failed') line('監視', 'FAILED', [time], clip(answer.split('\n')[0], 60), TO_MAIN)
+  else line('監視', 'ENDED', [time, ['TOKENS', kn(e.tokens)]], '', TO_MAIN)
+  tell(`(From Ryosanki, not the user) Background helper ${e.id} (${e.who}) ${e.kind}: ${clip(e.title, 120)}. Its answer:\n\n${answer.length > 4000 ? answer.slice(0, 4000) + '\n[answer cut: open helper ' + e.id + ' for all of it]' : answer}${e.answer.includes(RAW) ? `\n[full output: open helper ${e.id}]` : ''}\n\n${ON}`)
 })
 // Header in Claude Code's place and shape. Logo: a hazard chip in EVA-02 colours (orange stripes, red
 // chip with its green eyes, 量産機 = "mass-production unit"; 霧氷 "rime ice" until the rename, 2026-12-19). Beside it: name + version, KEY:VALUE telemetry, folder + branch.
