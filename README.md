@@ -20,11 +20,11 @@
 
 Other coding agents resend the whole conversation on every call. The session fills the model's context window, then it's compacted into a summary and the details are gone. Ryosanki never sends the conversation, so a session has no context limit: it can run for days.
 
-- **No context limit on a session, and no compaction, ever.** Every call is built fresh: a short system prompt, the project memory, the task state (goal, plan, decisions, done and to do), one-line summaries of earlier turns, the last few turns and your message. In one real session the history grew to 243k tokens while every message started at 7–16k.
+- **No context limit on a session, and no compaction, ever.** Every call is built fresh: a short system prompt, the project memory, the task state (goal, plan, decisions, done and to do), one line for each of the earlier turns, the last few turns and your message. In one real session the history grew to 243k tokens while every message started at 7–16k.
 - **Nothing is forgotten.** The full history stays on disk word for word. Past turns that matter to your message are found and sent with it, and the model can search every past session (keywords and meaning, with a small local embedding model) for what was decided weeks ago.
 - **Small calls.** By the tenth message of a session, Ryosanki's calls were about 7× smaller than Claude Code's (see below).
 - **Long tasks hand over instead of compacting.** When one turn's work nears the window, the model saves its progress and Ryosanki carries on in a fresh turn by itself.
-- **Helper models do the side work.** Exploring the code, email and issues through your MCP servers, summaries: each in its own small context, handing back a short answer, so a 30k-token inbox never reaches the main model.
+- **Helper models do the side work.** Exploring the code, email and issues through your MCP servers: each in its own small context, handing back a short answer, so a 30k-token inbox never reaches the main model.
 
 ## Measured against Claude Code
 
@@ -130,26 +130,25 @@ A project is the folder you start `ryosanki` in, like Claude Code. Full screen: 
 
 ### How a message works
 
-Each message is one call: a short fixed system prompt, then the project memory, the task state, one-line summaries of the turns before, past turns the search found (marked as unchecked search results: some may be unrelated or outdated), the last turns and your message. The last turn keeps its tool calls (output cut to 5 + 5 lines); the three before it list theirs on one line with handles the model can `open`. Claude Code's own tools, settings, MCP servers and claude.ai connectors are off; the model uses Ryosanki's tools: `read`, `grep`, `write` and `edit` (inside the project folder; one edit call can make several changes, all or none), `bash`, `ask` (questions for you, below), `recall` (search every past session), `open` (a past turn or a cut tool output in full), `update_state`, `update_memory`, `skill`, `job` (a background command, below), and three that hand work to helper models: `explore` (reads and greps the code and answers), `ops` (email, chat, issues, the browser — through your MCP servers) and `delegate` (either of those in the background, below). `read` shows the model an image file as the image itself (shrunk to 1568 px on macOS). Long output is cut to its start and end before the model sees it; the full output is kept. Esc stops a reply; every turn is saved, a stopped or failed one too. You can keep typing while the model works: Enter queues the message and Ryosanki hands it over right after the next tool finishes.
+Each message is one call: a short fixed system prompt, then the project memory, the task state, one line for each of the up to 15 turns before (the start of your message and the files it changed), past turns the search found (marked as unchecked search results: some may be unrelated or outdated), the last turns and your message. The last turn keeps its tool calls (output cut to 5 + 5 lines); the three before it list theirs on one line with handles the model can `open`. Claude Code's own tools, settings, MCP servers and claude.ai connectors are off; the model uses Ryosanki's tools: `read`, `grep`, `write` and `edit` (inside the project folder; one edit call can make several changes, all or none), `bash`, `ask` (questions for you, below), `recall` (search every past session), `open` (a past turn or a cut tool output in full), `update_state`, `update_memory`, `skill`, `job` (a background command, below), and three that hand work to helper models: `explore` (reads and greps the code and answers), `ops` (email, chat, issues, the browser — through your MCP servers) and `delegate` (either of those in the background, below). `read` shows the model an image file as the image itself (shrunk to 1568 px on macOS). Long output is cut to its start and end before the model sees it; the full output is kept. Esc stops a reply; every turn is saved, a stopped or failed one too. You can keep typing while the model works: Enter queues the message and Ryosanki hands it over right after the next tool finishes.
 
 While the model works, each step shows in the conversation: the live one with a spinner and its current thinking, finished ones as short rows with how long they took (`✓ 第弐段 解析 READ src/config.ts  0.1 s`, `✓ 第参段 作戦 OPS browser: …`).
 
 ### The main model and its helpers
 
-`/model` picks the model, and for the first three the effort, for each of four roles:
+`/model` picks the model and the effort for each of three roles:
 
 | Role | Default | What it does | When it runs |
 | --- | --- | --- | --- |
 | MAIN | Opus 5.6, medium | Talks to you, plans, edits the code, runs commands. The only role that changes code. | Every message |
 | EXPLORE | Haiku, low | Reads and searches the project's files, nothing else; answers with file and line references. | When the main model wants to find or understand code |
 | OPS | Haiku, low | Works with your MCP servers: email, chat, issues, the browser. Reading is free; sending or changing anything asks you first, unless you turned approvals off. | When the main model needs a connected service |
-| SUMMARY | Haiku | Writes one line per finished turn; older turns are sent as these lines. | In the background, after a turn |
 
 Background helpers are EXPLORE or OPS running while the main model goes on.
 
 - **MAIN:** Opus for hard work, Sonnet for cheaper and faster work, or a [model of your own](#other-providers).
 - **The others:** Haiku is enough. In a small test of OPS, Sonnet gave the same answers at 9 to 36 times the cost.
-- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set all four roles to its model.
+- **Keeping it all local:** a role you never set follows a provider's main model, but one set to Haiku or Sonnet stays on Claude and sends it what it works on. To keep every model call on your own server, set all three roles to its model.
 
 A helper works in its own small context with only the tools its job needs and hands back a short answer; its full output stays one `open` away. Under each reply: `MAIN:12.1k  HELPERS:29.8k  CACHED:56%  TIME:17s` (tokens of the main model and of the helpers, the share read from the prompt cache, the turn's time); every model's tokens are saved per turn.
 
@@ -209,7 +208,7 @@ Or have it done for you: ask "Set up an AI provider for me on my Linux box with 
 
 The models then show up in `/model`; `/model openrouter/vendor/model-name` picks the main one directly. Helpers you never chose a model for go with it; once you have saved the picker, each job keeps the model shown there, so change the ones on Haiku too if you have no Claude login. Changes to the file count from the next message.
 
-A local server that answers one request at a time makes the jobs wait for each other: a background helper or a summary holds up your next message. Summaries ask the model not to think, so they stay short. llama.cpp's router needs the model loaded first (`/models/load`, or start it with autoload).
+A local server that answers one request at a time makes the jobs wait for each other: a background helper holds up your next message. llama.cpp's router needs the model loaded first (`/models/load`, or start it with autoload).
 
 ### Long work
 
