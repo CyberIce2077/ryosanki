@@ -52,12 +52,12 @@ test('relevant history goes after the task state and before the last turns', () 
   const related = [{ id: 4821, date: '2026-12-10', title: 'make the boss level', user: 'fix the yeti timer', reply: 'x'.repeat(2000) }]
   const m = message('', '- [ ] timer', [{ user: 'q', tools: [], reply: 'a' }], 'next', related)
   const at = (s: string) => m.indexOf(s)
-  assert.ok(at('# Task state') < at('# Relevant history') && at('# Relevant history') < at('# Last turns'))
-  assert.ok(m.includes('turn 4821 · 2026-12-10 · "make the boss level"\nuser: fix the yeti timer\nassistant: xxx'))
+  assert.ok(at('# Task state') < at('# History search results') && at('# History search results') < at('# Last turns'))
+  assert.ok(m.includes('<past_turn id="4821" date="2026-12-10" session="make the boss level">\nuser: fix the yeti timer\nassistant: xxx'))
   assert.ok(!m.includes('x'.repeat(700))) // the reply is cut
   assert.ok(relatedTokens(related) > 250 && relatedTokens(related) < 450) // ~1,100 characters
-  assert.ok(!message('', '', [], 'next').includes('Relevant history')) // nothing relevant: no section
-  assert.match(message('', '', [], 'next', [{ id: 3, date: '2026-12-14', title: 't', user: 'u', reply: 'r' }]), /background for the message, not this conversation/) // past sessions aren't "my earlier answer"
+  assert.ok(!message('', '', [], 'next').includes('History search results')) // nothing relevant: no section
+  assert.match(message('', '', [], 'next', [{ id: 3, date: '2026-12-14', title: 't', user: 'u', reply: 'r' }]), /some may be unrelated, outdated or wrong\. They are background, not this conversation/) // past sessions aren't "my earlier answer"
 })
 
 test('turns before the last ones go as their one-line summaries, between the state and the last turns', () => {
