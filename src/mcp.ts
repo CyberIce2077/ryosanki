@@ -66,12 +66,18 @@ export function configs(cwd: string, user = USER_FILE, project = join(cwd, PROJE
 
 // A tool without a readOnly hint is a read when its name says so (get, list, search…) and nothing in it says it
 // writes. Anything else, unknown included, goes to the user's approval.
-// ponytail: name words, not semantics; browser clicks and screenshots always ask. Add an allowlist per tool if it nags.
+// ACT_WORDS can be an action or a thing (change_status, get_change_history): they write unless a word before them reads.
+// 'report' and 'log' are things at the end of a name (agent_report, call_log), actions before another word (log_time).
+// ponytail: name words, not semantics; an unlisted verb still gets by (frob_status); browser clicks and screenshots always ask. Add an allowlist per tool if it nags.
 const READ_WORDS = new Set('get list search read query find fetch retrieve describe lookup whoami context text status summary report log logs transcript transcripts health preview availability snapshot scopes'.split(' '))
-const WRITE_WORDS = new Set('send create delete update save reply forward trash untrash mark unmark label unlabel apply move rename upload copy set respond publish edit add merge submit resolve share unshare draft post remove run stop press draw fill clear new open import export download javascript navigate click type form input prepare restore retire request batch'.split(' '))
+const WRITE_WORDS = new Set('send create delete update save reply forward trash untrash mark unmark label unlabel apply move rename upload copy set respond publish edit add merge submit resolve share unshare draft post remove run stop press draw fill clear new open import export download javascript navigate click type form input prepare restore retire request batch replace and or then'.split(' '))
+const READ_VERBS = new Set('get list search read query find fetch retrieve describe lookup'.split(' '))
+const ACT_WORDS = new Set('change archive unarchive transition book cancel assign unassign schedule reschedule reset close reopen approve reject accept decline invite notify subscribe unsubscribe enable disable activate deactivate grant revoke pin unpin star unstar flag block unblock mute unmute snooze follow unfollow escalate start pause resume restart execute trigger deploy sync convert write insert append modify patch put toggle switch lock unlock register unregister connect disconnect link unlink attach detach pay refund transfer buy sell complete finish empty purge erase drop destroy kill react vote rate confirm acknowledge dismiss flush rotate generate'.split(' '))
 export function looksRead(tool: string) {
   const words = tool.toLowerCase().split(/[^a-z0-9]+/)
-  return words.some(w => READ_WORDS.has(w)) && !words.some(w => WRITE_WORDS.has(w))
+  const read = words.findIndex(w => READ_VERBS.has(w))
+  const acts = words.some((w, i) => (ACT_WORDS.has(w) || (/^(report|log)$/.test(w) && i < words.length - 1)) && (read < 0 || i < read))
+  return words.some(w => READ_WORDS.has(w)) && !acts && !words.some(w => WRITE_WORDS.has(w))
 }
 
 // OAuth for remote servers (Linear, Sentry…): Ryosanki registers itself, the user signs in once in the browser, tokens

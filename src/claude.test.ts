@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEdits, askUser, failedAnswer, grep, inside, opensProjectFile, parsePicks, readImage, readView, replace, stepTokens, usedSince } from './claude.ts'
+import { applyEdits, askUser, failedAnswer, grep, inside, looker, opensProjectFile, parsePicks, readImage, readView, replace, savedView, stepTokens, usedSince } from './claude.ts'
 import { execFileSync } from 'node:child_process'
 import { looksRead } from './mcp.ts'
 
@@ -21,6 +21,21 @@ test('readView numbers lines, pages with offset and lists directories', () => {
   mkdirSync(join(dir, 'sub'))
   assert.equal(readView(join(dir, 'f.txt'), 1, 1), '2\ttwo\n[1 more lines; read again with offset 2]')
   assert.equal(readView(dir), 'f.txt\nsub/')
+})
+
+test('savedView reaches every part of a long text inside JSON', () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'ryosanki-')), 'r.txt'), rows = Array.from({ length: 900 }, (_, i) => `2027-01-01, gate ${i}, ${i * 7}`)
+  const all = (text: string, max: number) => { // follow the offsets to the end
+    writeFileSync(f, text)
+    let out = '', offset: number | undefined = 0
+    while (offset !== undefined) { const v = savedView(f, offset, max); assert.ok(v.length <= max); out += v.replace(/^\d+\t/gm, '') + '\n'; const next: string | undefined = v.match(/read again with offset (\d+)\]$/)?.[1]; offset = next ? +next : undefined }
+    return out
+  }
+  const json = all(JSON.stringify({ text: rows.join('\n'), path: 'C:\\new' }), 8000)
+  for (const r of rows) assert.ok(json.includes(r + (r === rows.at(-1) ? '"' : '\n')), r)
+  assert.ok(json.includes('C:\\\\new')) // an escaped backslash before an n isn't a line break
+  assert.equal(all('x'.repeat(30_000), 8000).match(/x/g)!.length, 30_000)
+  assert.match(savedView(f, 5000), /it has 30 lines/)
 })
 
 test('several edits apply in order, all or none', () => {
@@ -42,6 +57,13 @@ test('grep finds numbered lines in a folder, skipping node_modules and dot folde
   writeFileSync(`${dir}/big.txt`, Array.from({ length: 150 }, () => 'hit').join('\n'))
   assert.match(grep(dir, 'hit', 'big.txt'), /big\.txt:100: hit\n\[50 more matches/)
   assert.throws(() => grep(dir, 'x', '..'), /outside the project/)
+  // a broken link and links back to the same folder: skipped, the rest is still searched
+  const links = mkdtempSync(join(tmpdir(), 'ryosanki-links-'))
+  symlinkSync('/nope', join(links, 'a-broken'))
+  for (const l of ['b', 'c', 'd']) symlinkSync('.', join(links, l))
+  writeFileSync(join(links, 'z.txt'), 'hello')
+  assert.equal(grep(links, 'hello'), 'z.txt:1: hello')
+  assert.throws(() => grep(links, 'hello', 'a-broken'), /ENOENT/)
 })
 
 test('read, write and edit stay inside the project folder', () => {
@@ -68,9 +90,10 @@ test('parsePicks reads the rerank model\'s array: valid, unique, at most 3', () 
 })
 
 test('looksRead: reads run free, writes and unknown tools ask', () => {
-  for (const t of ['outlook_email_search', 'teams_list_chats', 'chat_message_search', 'read_resource', 'get_issue', 'list_issues', 'read_page', 'get_page_text', 'tabs_context_mcp', 'find', 'call_log'])
+  for (const t of ['outlook_email_search', 'teams_list_chats', 'chat_message_search', 'read_resource', 'get_issue', 'list_issues', 'read_page', 'get_page_text', 'tabs_context_mcp', 'find', 'call_log', 'agent_report', 'get_change_history', 'list_archived_issues', 'get_log_entries', 'outlook_calendar_search', 'call_transcript', 'usage_summary'])
     assert.equal(looksRead(t), true, t)
-  for (const t of ['outlook_send_mail', 'save_issue', 'create_draft', 'list_drafts_and_delete', 'download_gmail_attachment', 'navigate', 'computer', 'javascript_tool', 'billing_dry_run', 'teams_send_chat_message', 'mark_thread_spam'])
+  for (const t of ['outlook_send_mail', 'save_issue', 'create_draft', 'list_drafts_and_delete', 'download_gmail_attachment', 'navigate', 'computer', 'javascript_tool', 'billing_dry_run', 'teams_send_chat_message', 'mark_thread_spam',
+    'report_spam', 'log_time', 'jira_log_time', 'change_status', 'transition_status', 'jira_transition_status', 'archive_status', 'book_availability', 'archive_search_results', 'find_and_archive'])
     assert.equal(looksRead(t), false, t)
 })
 
@@ -140,4 +163,20 @@ test('login: a saved key is used, kept when switching to the subscription, reada
   assert.equal(run("c.saveLogin({ method: 'subscription', key: c.login().key }); console.log(c.authName(), c.login().key)"), 'CLAUDE SUBSCRIPTION sk-ant-api03-abcdefgh3f9a')
   run("c.saveLogin({ method: 'subscription' })")
   assert.equal(existsSync(join(HOME, '.ryosanki', 'credentials.json')), false)
+})
+
+test('explore: a missing path is answered with what is there, a repeated call with a note', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ryosanki-'))
+  mkdirSync(join(dir, 'lib'))
+  writeFileSync(join(dir, 'lib', 'a.js'), 'hello')
+  const look = looker(dir), find = (pattern: string, path?: string) => look({ pattern, path } as { path?: string }, () => grep(dir, pattern, path))
+  const missing = find('hello', 'src/app.ts')
+  assert.match(missing, /there is no src\/app\.ts in this project[^]*lib\//)
+  assert.ok(!missing.includes(dir)) // no absolute path
+  assert.match(find('hello', 'src/app.ts'), /already made this exact call/)
+  assert.equal(find('hello'), 'lib/a.js:1: hello')
+  assert.match(find('hello'), /already made this exact call/)
+  writeFileSync(join(dir, 'lib', 'a.js'), 'hello you')
+  assert.equal(find('hello'), 'lib/a.js:1: hello you') // changed meanwhile: the new result
+  assert.match(find('x', '..'), /outside the project/)
 })

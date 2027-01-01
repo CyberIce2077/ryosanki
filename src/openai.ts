@@ -261,6 +261,8 @@ export function parseArgs(args: string): Record<string, unknown> | undefined {
 }
 
 // Results too long for the window: a helper gets a preview and pages through the rest with read_saved (the SDK does the same).
+// Characters of one tool result: on a provider at most a quarter of the window.
+export const resultMax = (model: string) => isProviderModel(model) ? Math.min(50_000, find(model).context) : 50_000
 let results = ''
 export const resultsDir = () => results
 function save(text: string) {
@@ -335,7 +337,7 @@ async function* run(m: Model, prompt: string | AsyncIterable<SDKUserMessage>, o:
       return { role: 'user', content: parts.every(p => p.type === 'text') ? parts.map(p => p.text).join('\n') : parts }
     }
     const life = none() // the query's, over every message: modelUsage in the SDK's results is cumulative
-    const limit = Math.min(50_000, m.context) // characters of one tool result: at most a quarter of the window
+    const limit = resultMax(m.name)
     let n = 0
     while (true) {
       while (!queue.length && !ended) await Promise.race([aborted, new Promise<void>(ok => (wake = ok))])

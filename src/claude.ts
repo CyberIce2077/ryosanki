@@ -20,7 +20,7 @@ import { startTask, taskAnswer, type TaskCtl } from './tasks.ts'
 import { ACTIONS, callLine, computer, LOOKS } from './mac.ts'
 import { HOME } from './home.ts'
 import { addProvider } from './providers.ts'
-import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
+import { chatQuery, isProviderModel, loadProviders, PROVIDERS, resultMax, resultsDir, WindowFull, type ProviderModel } from './openai.ts'
 import { cap, costOf, known, page, RAW, repeats, type Answer, type Called, type Decision, type ModelTokens, type Image, type Question, type ToolCall, type Usage as TurnUsage } from './context.ts'
 
 // Who answers: Claude through the Agent SDK, or for a model named provider/id that provider's API (openai.ts), which takes
@@ -224,10 +224,14 @@ export function grep(cwd: string, pattern: string, path = '.') {
   const re = new RegExp(pattern, 'i')
   const hits: string[] = []
   let more = 0
+  const seen = new Set<string>() // real folders: a link back to one would go round and round
   const visit = (full: string) => {
     const st = statSync(full)
     if (st.isDirectory()) {
-      for (const e of readdirSync(full).sort()) if (!e.startsWith('.') && e !== 'node_modules') visit(resolve(full, e))
+      const real = realpathSync(full)
+      if (seen.has(real)) return
+      seen.add(real)
+      for (const e of readdirSync(full).sort()) if (!e.startsWith('.') && e !== 'node_modules') try { visit(resolve(full, e)) } catch {} // a broken link or a file it may not open: skipped, or it would end the whole search
       return
     }
     if (st.size > 1 << 20 || holdsKeys(full)) return
@@ -250,6 +254,17 @@ export function readView(full: string, offset = 0, limit = READ_LINES) {
   const lines = readFileSync(full, 'utf8').split('\n')
   if (lines.length > 1 && lines.at(-1) === '') lines.pop() // the file's final newline isn't a line
   return page(lines.map((l, i) => `${i + 1}\t${l}`), offset, limit, 'read again')
+}
+
+// A saved tool result for read_saved. A long text inside JSON is one line there: its \n become line breaks and lines over 1000 characters are split,
+// and a page holds at most `max` characters, so that every part can be reached (2026-12-31: a helper saw only the first page of a long mail).
+export function savedView(full: string, offset = 0, max = 50_000) {
+  const text = readFileSync(full, 'utf8')
+  const lines = (/^\s*[[{]/.test(text) ? text.replace(/\\(.)/g, (m, c) => (c === 'n' ? '\n' : m)) : text).split('\n').flatMap(l => l.match(/.{1,1000}/gsu) ?? ['']).map((l, i) => `${i + 1}\t${l}`)
+  if (offset >= lines.length) return `[nothing from offset ${offset} on: it has ${lines.length} lines]`
+  let n = 0
+  for (let size = 200; n < READ_LINES && offset + n < lines.length && (size += lines[offset + n].length + 1) <= max; ) n++ // 200: for the closing line
+  return page(lines, offset, Math.max(n, 1), 'read again')
 }
 
 // An image file the model looks at (2026-12-17, the user picked "A": read returns images): the types the API takes.
@@ -558,8 +573,8 @@ function startHelper(key: string, servers: OpsServer[], model: string, effort: E
   // The user answers the helper directly (質問), not through the main model; always loaded, not behind tool search.
   const ryosanki = createSdkMcpServer({ name: 'ryosanki', version: '1', alwaysLoad: true, tools: [
     tool('ask', 'Ask the user when only they can decide. One question per decision; 2–4 options, the likeliest first; with more candidates, the 4 likeliest (the user can name another in their own words). Never list items in the question text. They pick, answer in their own words, or cancel (then stop).', ASK_INPUT, async a => ({ content: [{ type: 'text' as const, text: await askUser(h.events.choose, a.questions, 'OPS') }] })),
-    tool('read_saved', 'Read a tool result that was too large and saved to a file (the path after "saved to:"), 500 lines at a time; page with offset.', { path: z.string(), offset: z.number().int().min(0).optional() },
-      async a => ({ content: [{ type: 'text' as const, text: (() => { try { return readView(savedFile(a.path), a.offset) } catch (e) { return `Error: ${(e as Error).message}` } })() }] })),
+    tool('read_saved', 'Read a tool result that was too large and saved to a file (the path after "saved to:"), up to 500 lines at a time; page with offset (a line number).', { path: z.string(), offset: z.number().int().min(0).optional() },
+      async a => ({ content: [{ type: 'text' as const, text: (() => { try { return savedView(savedFile(a.path), a.offset, resultMax(model)) } catch (e) { return `Error: ${(e as Error).message}` } })() }] })),
     ...skillTool(role.onDemand),
   ] })
   const it = query({
@@ -665,18 +680,35 @@ async function ops(task: string, servers: OpsServer[], model: string, effort: Ef
 // The explorer: a helper with read and grep only.
 const EXPLORE_HINT = 'To find or understand code, ask explore first instead of reading and grepping yourself: a faster model does the looking and only its answer enters your context. Read yourself only the lines you are about to edit.'
 const EXPLORE_MAX = 4000 // characters of the answer the main model sees
+// Small models guess paths and then repeat the same failing call until their steps are gone (2026-12-29): a path that isn't
+// there is answered with what is, and a repeated call with the same result says so instead of giving it again.
+export function looker(cwd: string) {
+  const before = new Map<string, string>()
+  return (args: { path?: string }, run: () => string) => {
+    let out
+    try { out = run() } catch (e) {
+      out = `Error: ${(e as Error).message}`
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') try { out = `Error: there is no ${args.path} in this project. Its top level:\n${page(readView(inside(cwd, '.')).split('\n'), 0, 60, 'the rest: read .')}\nUse only paths you have seen in a result, or grep without a path to search everything.` } catch {}
+    }
+    const key = JSON.stringify(args)
+    if (before.get(key) === out) return 'You already made this exact call and the result is the same. Try another pattern or path, or answer with what you have.'
+    before.set(key, out)
+    return out
+  }
+}
 function explore(question: string, cwd: string, model: string, effort: Effort, abort: AbortController, skills: Skill[], watch?: (m: SDKMessage) => void) {
   const role = forAgent(skills, 'explore')
+  const look = looker(cwd)
   const server = createSdkMcpServer({
     name: 'files',
     version: '1',
     tools: [
       tool('read', 'Read a file (numbered lines, 500 at a time; page with offset) or list a directory.',
         { path: z.string(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).optional() },
-        async a => ({ content: [{ type: 'text' as const, text: (() => { try { return readView(inside(cwd, a.path), a.offset, a.limit) } catch (e) { return `Error: ${(e as Error).message}` } })() }] })),
+        async a => ({ content: [{ type: 'text' as const, text: look(a, () => readView(inside(cwd, a.path), a.offset, a.limit)) }] })),
       tool('grep', 'Find lines matching a regular expression (case-insensitive) in a file or folder: path:line: text.',
-        { pattern: z.string(), path: z.string().optional() },
-        async a => ({ content: [{ type: 'text' as const, text: (() => { try { return grep(cwd, a.pattern, a.path) } catch (e) { return `Error: ${(e as Error).message}` } })() }] })),
+        { pattern: z.string(), path: z.string().optional().describe('a file or folder seen in an earlier result; leave out to search the whole project') },
+        async a => ({ content: [{ type: 'text' as const, text: look(a, () => grep(cwd, a.pattern, a.path)) }] })),
       ...skillTool(role.onDemand),
     ].filter(t => !role.denied(t.name)),
   })
